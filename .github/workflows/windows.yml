@@ -22,7 +22,7 @@ jobs:
         shell: pwsh
         run: |
           $compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
-          & $compiler /nologo /target:winexe /platform:anycpu /optimize+ /out:KnockKnock.exe /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Net.Http.dll /reference:System.Web.Extensions.dll /reference:Microsoft.CSharp.dll windows\KnockKnock.cs windows\LocalHelp.cs windows\ModelChecks.cs
+          & $compiler /nologo /codepage:65001 /target:winexe /platform:anycpu /optimize+ /out:KnockKnock.exe /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Net.Http.dll /reference:System.Web.Extensions.dll /reference:Microsoft.CSharp.dll windows\KnockKnock.cs windows\LocalHelp.cs windows\ModelChecks.cs
           if ($LASTEXITCODE -ne 0) { throw 'Compilation failed' }
           $test = Start-Process -FilePath .\KnockKnock.exe -ArgumentList '--self-test' -PassThru
           if (!$test.WaitForExit(30000) -or $test.ExitCode -ne 0) { throw 'Windows self-test failed' }
