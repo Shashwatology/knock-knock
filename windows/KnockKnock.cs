@@ -169,6 +169,7 @@ internal sealed class Support : Form
         var support = new TabPage("Get or give help");
         var tools = new TabPage("Audio & AI");
         sections.TabPages.AddRange(new [] { library, support, tools });
+        sections.SelectedIndex = 0;
         shell.Controls.Add(header,0,0);
         shell.Controls.Add(sections,0,1);
         var footer = TextLine("No microphone or camera capture in Knock Knock.",36);
@@ -255,7 +256,10 @@ internal sealed class Support : Form
                 if (!window.steps.Text.Contains("Help someone")) return 3;
                 window.UpdateNetwork();
                 if (!ModelChecks.Run()) return 4;
-                if (!Answers.Check() || window.sections.SelectedIndex != 0) return 5;
+                window.Show();
+                Application.DoEvents();
+                if (!Answers.Check()) return 5;
+                if (window.sections.SelectedIndex != 0) return 7;
                 window.sections.SelectedIndex = 2;
                 var msg = new Message();
                 if (!window.ProcessCmdKey(ref msg, Keys.Control | Keys.F) || window.sections.SelectedIndex != 0) return 6;
