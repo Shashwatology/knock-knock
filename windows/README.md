@@ -1,8 +1,12 @@
-# Windows attended support · Preview 4
+# Windows attended support · Preview 5
 
 Knock Knock opens Microsoft Quick Assist and runs a separate local reminder. **A person at the receiving laptop must approve sharing.** No unattended access, enforced time limit, automatic reconnection or microphone is included.
 
 ## First launch
+
+The first tab is **Get or give help**. Choose a role, then **Review and open**. No is the default. Declining leaves local questions untouched. Each Yes requests one launch of Microsoft Quick Assist. It does not grant screen or input access.
+
+Before requesting launch, Knock Knock closes its local AI window, cancels the client request and pauses reopening AI in this instance. Previously submitted text may still be processed by the local runtime. Close other sensitive windows yourself, including other copies of Knock Knock. The pause remains if launch fails. To return, check that no sharing is active, then choose **Resume local AI** on the support tab and confirm. This is a manual acknowledgement, not session detection. It does not survive an app restart or protect sessions started outside Knock Knock.
 
 You can skip the terminal and model setup. In **Quick Answers**, press Ctrl+F and try `stack`, `स्टैक`, `binary search` or `DNS`. Pick a subject or use All. Select a topic to see the written explanation and example in English. This is keyword search across 18 built-in entries. No remote queries, account, model or API key are needed. No match ever triggers AI.
 
@@ -22,12 +26,16 @@ if ($actual -ne $expected) { throw "File mismatch" }
 
 The checksum verifies consistency with the release, not publisher identity. No administrator access is requested. You can also use Quick Assist directly with Ctrl + Windows + Q.
 
+## Check the privacy pause
+
+Open local AI with a fictional draft. Cancel the launch confirmation and check that the draft remains. Confirm a second time and verify the question window closes before Quick Assist opens. Try reopening local AI. It should remain disabled until you explicitly resume it. Only **Leave** in Quick Assist ends sharing. Neither closing Knock Knock nor resuming local AI disconnects a viewer.
+
 ## Two-laptop acceptance test
 
 | Step | Action | Expected result |
 | --- | --- | --- |
 | 1 | Select Get or give help on each laptop. One selects Give help and the other Get help. | Different instructions. No remote session yet. |
-| 2 | Both select Open Quick Assist. The helper selects Help someone and signs in. | Quick Assist supplies a temporary code. Use only its own UI for codes. |
+| 2 | Select Review and open. Decline once and verify nothing launches. Repeat and confirm on both laptops. The helper selects Help someone and signs in. | Quick Assist supplies a temporary code. Use only its own UI for codes. |
 | 3 | The owner enters the code, verifies the helper and approves screen sharing. | A blank test document is visible to the helper. |
 | 4 | Helper requests control. Owner declines first. | Helper cannot type. |
 | 5 | Request again. Owner accepts. Type a short test phrase in the blank document. | Input appears on the intended laptop only. |

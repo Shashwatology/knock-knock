@@ -5,7 +5,7 @@ using System.Net.NetworkInformation;
 using System.Reflection;
 using System.Windows.Forms;
 
-[assembly: AssemblyVersion("0.4.0.0")]
+[assembly: AssemblyVersion("0.5.0.0")]
 [assembly: AssemblyProduct("Knock Knock")]
 [assembly: AssemblyDescription("Attended support companion for Microsoft Quick Assist")]
 
@@ -64,14 +64,97 @@ internal sealed class Support : Form
         } catch (NetworkInformationException) { network.Text = "Network status unavailable."; }
     }
 
-    void OpenAssistant(object sender, EventArgs args)
+    readonly Button launch = ActionButton("Review and open");
+    readonly Button help = ActionButton("Open local AI");
+    readonly Button finish = ActionButton("Resume local AI");
+    readonly Label notice = TextLine("Opening Quick Assist requires confirmation every time.", 62);
+    readonly Label footer = TextLine("No microphone or camera capture in Knock Knock.", 46);
+    bool reviewing;
+
+    bool ConfirmLaunch()
+    {
+        string action = role.SelectedIndex == 0
+            ? "Get help only from someone you trust. Check the helper in Quick Assist. You can decline control even after sharing your screen."
+            : "Give help only when invited. The other person decides whether to share and whether to grant control.";
+        return MessageBox.Show(this, action +
+            "\n\nKnock Knock will close your local AI window and discard its text. Close other sensitive windows yourself." +
+            "\n\nOpen Quick Assist once? This does not approve screen sharing.",
+            "Review support request", MessageBoxButtons.YesNo, MessageBoxIcon.Question,
+            MessageBoxDefaultButton.Button2) == DialogResult.Yes;
+    }
+
+    static bool RequestLaunch()
     {
         try {
             Process.Start(new ProcessStartInfo("ms-quick-assist://") { UseShellExecute = true });
-        } catch (Exception ex) {
-            if (!(ex is System.ComponentModel.Win32Exception || ex is InvalidOperationException)) throw;
-            MessageBox.Show(this, "Open Quick Assist from Start or press Ctrl + Windows + Q. If missing, use the Microsoft Store or contact your administrator.", Text);
+            return true;
+        } catch (System.ComponentModel.Win32Exception) { return false; }
+          catch (InvalidOperationException) { return false; }
+    }
+
+    void ReviewLaunch(Func<bool> confirm, Func<bool> open)
+    {
+        if (reviewing) return;
+        reviewing = true;
+        launch.Enabled = false;
+        try {
+            if (!confirm()) return;
+            help.Enabled = false;
+            finish.Visible = true;
+            footer.Text = "Local AI paused in this window. To end sharing, choose Leave in Quick Assist.";
+            if (questions != null && !questions.IsDisposed) {
+                questions.Close();
+                if (!questions.IsDisposed) {
+                    notice.Text = "Could not close local questions. Quick Assist was not opened.";
+                    return;
+                }
+            }
+            questions = null;
+            notice.Text = open()
+                ? "Launch requested. Check Quick Assist for the actual connection and approval status. Choose Leave there to end sharing."
+                : "Launch failed. Check that Quick Assist is installed. Local AI remains paused until you resume it.";
+        } finally {
+            reviewing = false;
+            launch.Enabled = true;
         }
+    }
+
+    void ResumeQuestions(Func<bool> confirm)
+    {
+        if (reviewing || help.Enabled || !confirm()) return;
+        help.Enabled = true;
+        finish.Visible = false;
+        notice.Text = "Local AI available. Knock Knock cannot verify Quick Assist session status.";
+        footer.Text = "No microphone or camera capture in Knock Knock.";
+    }
+
+    bool CheckHandoff()
+    {
+        int launches = 0;
+        Func<bool> open = delegate { launches++; return true; };
+        Func<bool> yes = delegate { return true; };
+        Func<bool> no = delegate { return false; };
+        var panel = new LocalHelp();
+        panel.Show(this);
+        questions = panel;
+        ReviewLaunch(no, open);
+        if (launches != 0 || panel.IsDisposed || !help.Enabled) return false;
+        bool protectedBeforeLaunch = false;
+        ReviewLaunch(yes, delegate {
+            protectedBeforeLaunch = panel.IsDisposed && !help.Enabled;
+            ReviewLaunch(yes, open);
+            return open();
+        });
+        if (!protectedBeforeLaunch || launches != 1 || help.Enabled) return false;
+        ReviewLaunch(no, open);
+        ResumeQuestions(no);
+        if (launches != 1 || help.Enabled) return false;
+        ResumeQuestions(yes);
+        if (!help.Enabled) return false;
+        ReviewLaunch(yes, no);
+        if (help.Enabled || !notice.Text.Contains("failed")) return false;
+        ResumeQuestions(yes);
+        return help.Enabled && launch.Enabled;
     }
 
     void ResetReminder()
@@ -130,7 +213,7 @@ internal sealed class Support : Form
     protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
     {
         if (keyData == (Keys.Control | Keys.F)) {
-            sections.SelectedIndex = 0;
+            sections.SelectedIndex = 1;
             answers.SearchFocus();
             return true;
         }
@@ -168,17 +251,25 @@ internal sealed class Support : Form
         library.Controls.Add(answers);
         var support = new TabPage("Get or give help");
         var tools = new TabPage("Audio & AI");
-        sections.TabPages.AddRange(new [] { library, support, tools });
+        sections.TabPages.AddRange(new [] { support, library, tools });
         sections.SelectedIndex = 0;
         shell.Controls.Add(header,0,0);
         shell.Controls.Add(sections,0,1);
-        var footer = TextLine("No microphone or camera capture in Knock Knock.",36);
         footer.Dock = DockStyle.Fill;
         shell.Controls.Add(footer,0,2);
         Controls.Add(shell);
         var panel = Page(support);
-        var launch = ActionButton("Open Quick Assist");
-        launch.Click += OpenAssistant;
+        finish.Visible = false;
+        finish.BackColor = Color.White;
+        finish.Click += delegate {
+            ResumeQuestions(delegate {
+                return MessageBox.Show(this,
+                    "Any active viewer may see your questions. Have you left Quick Assist or verified that sharing is off?",
+                    "Resume local AI?", MessageBoxButtons.YesNo, MessageBoxIcon.Question,
+                    MessageBoxDefaultButton.Button2) == DialogResult.Yes;
+            });
+        };
+        launch.Click += delegate { ReviewLaunch(ConfirmLaunch, RequestLaunch); };
         role.SelectedIndexChanged += delegate { Instructions(); };
         timer.Tick += delegate { Tick(); };
         start.Click += delegate {
@@ -189,8 +280,8 @@ internal sealed class Support : Form
             timer.Start();
             Tick();
         };
-        var help = ActionButton("Open local AI");
         help.Click += delegate {
+            if (reviewing || !help.Enabled) return;
             if (questions == null || questions.IsDisposed) {
                 questions = new LocalHelp();
                 questions.Show(this);
@@ -216,7 +307,7 @@ internal sealed class Support : Form
         });
         panel.Controls.AddRange(new Control[] {
             Heading("Attended support"), network, role, steps, launch,
-            TextLine("Choose Leave in Quick Assist to end sharing. Closing this window does not disconnect the call.", 60),
+            notice, finish,
             Heading("Reminder only"), duration, start, clock,
             TextLine("A reminder cannot grant or end access. Closing Knock Knock cancels the reminder.", 60)
         });
@@ -262,7 +353,9 @@ internal sealed class Support : Form
                 if (window.sections.SelectedIndex != 0) return 7;
                 window.sections.SelectedIndex = 2;
                 var msg = new Message();
-                if (!window.ProcessCmdKey(ref msg, Keys.Control | Keys.F) || window.sections.SelectedIndex != 0) return 6;
+                if (!window.ProcessCmdKey(ref msg, Keys.Control | Keys.F) || window.sections.SelectedIndex != 1) return 6;
+                window.sections.SelectedIndex = 0;
+                if (!window.CheckHandoff()) return 8;
                 return 0;
             }
             Application.Run(window);

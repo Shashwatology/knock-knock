@@ -15,15 +15,17 @@
 
 [![Windows companion](https://github.com/Shashwatology/knock-knock/actions/workflows/windows.yml/badge.svg)](https://github.com/Shashwatology/knock-knock/actions/workflows/windows.yml)
 
-**Quick Answers opens first.** Press Ctrl+F to search 18 built-in Python, DSA and networking topics by English keywords or selected Hindi aliases. No terminal, model, API key or account needed. Try `स्टैक` or `binary search`. Answers are written in English.
+**Get or give help opens first.** Choose your role and select **Review and open**. Every launch requires a fresh decision. No is the default. On confirmation, this instance closes local questions and pauses reopening them before asking Windows to launch Microsoft Quick Assist.
 
-**Get or give help.** Choose Get help or Give help, then open Microsoft Quick Assist. The receiving person approves screen sharing and any keyboard or mouse control separately. Use **Leave in Quick Assist** to disconnect.
+**Sharing is a separate decision.** The person receiving help approves screen sharing and input control in Quick Assist. Choose **Leave in Quick Assist** to disconnect. Knock Knock cannot detect the session or terminate it. Check sharing has ended before selecting **Resume local AI**. The pause applies only to this running instance.
 
 - [Windows build and checksum](https://github.com/Shashwatology/knock-knock/releases) · [Two-laptop checklist](windows/README.md) · [Readiness review](docs/review.md)
 - Local reminders cover 10m, 15m, 1h, 2h, 24h and 48h. They cannot end a session or grant access.
 - Unsigned preview. Quick Assist handles the connection. No unattended access, automatic approval, or persistent background service.
 
 ### Optional local questions
+
+Press Ctrl+F to search the separate offline reference library.
 
 Type a question for a locally installed **Ollama · gemma3:1b** model. Answers appear as plain text. Read aloud, stop or clear on demand. No screen, microphone or camera feed enters the model. In **Audio & AI**, play a local test sound or open Windows microphone privacy settings. No recording or calls are started.
 

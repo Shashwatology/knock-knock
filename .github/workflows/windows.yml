@@ -28,7 +28,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Compilation failed' }
           $test = Start-Process -FilePath .\KnockKnock.exe -ArgumentList '--self-test' -PassThru
           if (!$test.WaitForExit(30000)) { throw 'Windows self-test timed out' }
-          $checks = @{ 1='durations'; 2='timer'; 3='support roles'; 4='local model'; 5='library'; 6='search shortcut'; 7='initial tab' }
+          $checks = @{ 1='durations'; 2='timer'; 3='support roles'; 4='local model'; 5='library'; 6='search shortcut'; 7='initial tab'; 8='support confirmation and privacy' }
           if ($test.ExitCode -ne 0) {
             throw "Windows self-test failed: $($test.ExitCode) $($checks[$test.ExitCode])"
           }
@@ -61,11 +61,11 @@ jobs:
         run: |
           sed -i 's/\r$//' SHA256SUMS.txt
           sha256sum --check SHA256SUMS.txt
-          if gh release view v0.4.0-preview.1 >/dev/null 2>&1; then
+          if gh release view v0.5.0-preview.1 >/dev/null 2>&1; then
             echo 'Preview already published. Existing assets will not be replaced.'
             exit 0
           fi
-          gh release create v0.4.0-preview.1 KnockKnock.exe SHA256SUMS.txt \
+          gh release create v0.5.0-preview.1 KnockKnock.exe SHA256SUMS.txt \
             --target "$GITHUB_SHA" --prerelease \
-            --title "Knock Knock for Windows · Quick Answers preview" \
-            --notes "Unsigned Windows preview. Browse 18 built-in topics with no setup. Local AI remains optional. Speaker check plays a sound. No mic or camera capture. Open Microsoft Quick Assist with a trusted person and set a local reminder. Quick Assist handles all sharing and control. Reminders do not grant, revoke or end access. No unattended access. Physical two-device testing pending. Read the Windows guide in the repository before use."
+            --title "Knock Knock for Windows · Attended support preview" \
+            --notes "Unsigned Windows preview. Review each Quick Assist launch. Confirmation closes local questions and pauses reopening in this app instance. Only Quick Assist can end sharing. No mic or camera capture. Open Microsoft Quick Assist with a trusted person and set a local reminder. Quick Assist handles all sharing and control. Reminders do not grant, revoke or end access. No unattended access. Physical two-device testing pending. Read the Windows guide in the repository before use."
