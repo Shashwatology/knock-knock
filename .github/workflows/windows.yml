@@ -36,3 +36,30 @@ jobs:
             KnockKnock.exe
             SHA256SUMS.txt
           if-no-files-found: error
+
+  preview:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: KnockKnock-Windows
+      - name: Publish only the first successful build of this preview
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          sed -i 's/\r$//' SHA256SUMS.txt
+          sha256sum --check SHA256SUMS.txt
+          if gh release view v0.2.0-preview.1 >/dev/null 2>&1; then
+            echo 'Preview already published. Existing assets will not be replaced.'
+            exit 0
+          fi
+          gh release create v0.2.0-preview.1 KnockKnock.exe SHA256SUMS.txt \
+            --target "$GITHUB_SHA" --prerelease \
+            --title "Knock Knock for Windows · Attended support preview" \
+            --notes "Unsigned Windows Forms companion. Open Microsoft Quick Assist with a trusted person and set a local reminder. Quick Assist handles all sharing and control. Reminders do not grant, revoke or end access. No unattended access. Physical two-device testing pending. Read the Windows guide in the repository before use."
