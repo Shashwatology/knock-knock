@@ -2,18 +2,30 @@
   <img src="assets/knock-knock.png" width="620" alt="Knock Knock">
 </p>
 <h1 align="center">Your computer is just a knock away.</h1>
-<p align="center">A remote desktop experiment with guest passes that expire on time, even after a reboot.</p>
+<p align="center">A Windows companion for attended support with Microsoft Quick Assist.</p>
 <p align="center">
-  <a href="#try-it-in-60-seconds">Try the demo</a> ·
+  <a href="windows/README.md">Windows setup</a> · <a href="https://github.com/Shashwatology/knock-knock/releases">Releases</a> ·
   <a href="docs/design.md">Architecture</a> ·
   <a href="#roadmap">Roadmap</a> ·
   <a href="CONTRIBUTING.md">Contribute</a> ·
   <a href="SECURITY.md">Security</a>
 </p>
 
-> **v0.1.0 · Offline playground** &nbsp; Runs in your browser with no account or install. All devices and events are simulated. No live remote access, audio capture or production service is available.
+## Windows preview
 
-## What happens when the power goes out?
+[![Windows companion](https://github.com/Shashwatology/knock-knock/actions/workflows/windows.yml/badge.svg)](https://github.com/Shashwatology/knock-knock/actions/workflows/windows.yml)
+
+**Attended support only.** Choose Get help or Give help, then open Microsoft Quick Assist. The receiving person approves screen sharing and any keyboard or mouse control separately. Use **Leave in Quick Assist** to disconnect.
+
+- [Windows build and checksum](https://github.com/Shashwatology/knock-knock/releases) · [Two-laptop checklist](windows/README.md) · [Readiness review](docs/review.md)
+- Local reminders cover 10m, 15m, 1h, 2h, 24h and 48h. They cannot end a session or grant access.
+- Unsigned preview. Quick Assist handles the connection. No unattended access, automatic approval, or persistent background service.
+
+## Offline research playground
+
+The rest of this page describes a separate **simulation** of a proposed access policy. It cannot enforce permissions on Windows.
+
+### What happens in the simulation when the power goes out?
 
 You give Ravi a day to help with your laptop. Two hours later the power cuts out. When the laptop comes back, should Ravi have to ask again? Should he get another 24 hours?
 
@@ -24,7 +36,7 @@ You give Ravi a day to help with your laptop. Two hours later the power cuts out
 | Guest Pass starts | Laptop comes back online | Original deadline |
 | Ravi connects | Ravi reconnects with 22h left | Viewing ends automatically |
 
-## Try it in 60 seconds
+### Try the simulation in 60 seconds
 
 Download the [source ZIP](https://github.com/Shashwatology/knock-knock/archive/refs/heads/main.zip) or use **Code → Download ZIP**, extract it, and open [index.html](index.html) in your browser. Keep the assets folder next to it.
 
