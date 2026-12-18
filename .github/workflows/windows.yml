@@ -1,0 +1,38 @@
+name: Windows companion
+on:
+  push:
+    paths:
+      - 'windows/**'
+      - '.github/workflows/windows.yml'
+  pull_request:
+    paths:
+      - 'windows/**'
+      - '.github/workflows/windows.yml'
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Compile Windows Forms and check the reminder boundaries
+        shell: pwsh
+        run: |
+          $compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+          & $compiler /nologo /target:winexe /platform:anycpu /optimize+ /out:KnockKnock.exe /reference:System.Windows.Forms.dll /reference:System.Drawing.dll windows\KnockKnock.cs
+          if ($LASTEXITCODE -ne 0) { throw 'Compilation failed' }
+          $test = Start-Process -FilePath .\KnockKnock.exe -ArgumentList '--self-test' -PassThru
+          if (!$test.WaitForExit(30000) -or $test.ExitCode -ne 0) { throw 'Windows self-test failed' }
+          $hash = (Get-FileHash KnockKnock.exe -Algorithm SHA256).Hash
+          "$hash  KnockKnock.exe" | Set-Content SHA256SUMS.txt -Encoding ascii
+          Write-Output "SHA256 $hash"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: KnockKnock-Windows
+          path: |
+            KnockKnock.exe
+            SHA256SUMS.txt
+          if-no-files-found: error
