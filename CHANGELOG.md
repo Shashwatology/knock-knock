@@ -1,5 +1,16 @@
 # Release notes
 
+## v0.3.0-preview.1
+
+- Optional, single-question local Ollama integration, manual Windows read-aloud and stop controls.
+- Windows camera and microphone privacy settings links. No media capture.
+- In-memory tests for request scope, Unicode and malformed responses. Actual model throughput is unverified.
+
+## v0.2.0-preview.1
+
+- Windows Quick Assist companion and local reminder. No automatic disconnection.
+- Windows build, self-test and SHA-256 release artifact.
+
 ## v0.1.0 — The first knock
 
 Try two things in the [playground](index.html). Reconnect after a simulated outage and revoke a pass while the laptop is offline.
