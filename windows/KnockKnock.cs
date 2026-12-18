@@ -5,7 +5,7 @@ using System.Net.NetworkInformation;
 using System.Reflection;
 using System.Windows.Forms;
 
-[assembly: AssemblyVersion("0.2.0.0")]
+[assembly: AssemblyVersion("0.3.0.0")]
 [assembly: AssemblyProduct("Knock Knock")]
 [assembly: AssemblyDescription("Attended support companion for Microsoft Quick Assist")]
 
@@ -94,13 +94,23 @@ internal sealed class Support : Form
         MessageBox.Show(this, "Time is up. Select Leave in Quick Assist to end sharing. This reminder cannot disconnect anyone.", Text, MessageBoxButtons.OK, MessageBoxIcon.Information);
     }
 
+    static void OpenPrivacy(string uri)
+    {
+        try { Process.Start(new ProcessStartInfo(uri) { UseShellExecute = true }); }
+        catch (System.ComponentModel.Win32Exception) {
+            MessageBox.Show("Open Windows Settings > Privacy and security to check permissions.");
+        }
+    }
+
+    LocalHelp questions;
+
     internal Support()
     {
         Text = "Knock Knock | Attended support";
         Font = new Font("Segoe UI", 10);
         AutoScaleMode = AutoScaleMode.Font;
         AutoScroll = true;
-        ClientSize = new Size(556, 655);
+        ClientSize = new Size(556, 754);
         BackColor = Color.FromArgb(250,249,246);
         ForeColor = Color.FromArgb(22,22,22);
         StartPosition = FormStartPosition.CenterScreen;
@@ -121,10 +131,26 @@ internal sealed class Support : Form
             timer.Start();
             Tick();
         };
+        var help = ActionButton("Local questions");
+        help.Click += delegate {
+            if (questions == null || questions.IsDisposed) {
+                questions = new LocalHelp();
+                questions.Show(this);
+            } else {
+                questions.WindowState = FormWindowState.Normal;
+                questions.Activate();
+            }
+        };
+        var privacy = new FlowLayoutPanel { Width = 490, Height = 54 };
+        var mic = ActionButton("Mic privacy settings");
+        var camera = ActionButton("Camera privacy settings");
+        mic.Click += delegate { OpenPrivacy("ms-settings:privacy-microphone"); };
+        camera.Click += delegate { OpenPrivacy("ms-settings:privacy-webcam"); };
+        privacy.Controls.AddRange(new Control[] { mic, camera });
         panel.Controls.AddRange(new Control[] { title, network, TextLine("1   Choose your role", 32), role, steps, launch,
             TextLine("Shortcut: Ctrl + Windows + Q. To stop sharing, choose Leave in Quick Assist.", 54),
             TextLine("2   Optional reminder", 32), duration, start, clock,
-            TextLine("A reminder does not grant or end access. Closing Knock Knock cancels the reminder only. No connection codes are collected here.", 76) });
+            TextLine("A reminder does not grant or end access. Closing Knock Knock cancels the reminder only. No connection codes are collected here.", 76), help, privacy });
         Activated += delegate { UpdateNetwork(); };
         FormClosing += delegate(object sender, FormClosingEventArgs e) {
             if (deadline.HasValue && e.CloseReason == CloseReason.UserClosing)
@@ -160,6 +186,7 @@ internal sealed class Support : Form
                 window.role.SelectedIndex = 1;
                 if (!window.steps.Text.Contains("Help someone")) return 3;
                 window.UpdateNetwork();
+                if (!ModelChecks.Run()) return 4;
                 return 0;
             }
             Application.Run(window);
