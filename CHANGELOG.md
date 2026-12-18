@@ -1,5 +1,11 @@
 # Release notes
 
+## v0.4.0-preview.1
+
+- Start with 18 offline explanations and examples, subject filters, selected Hindi aliases and Ctrl+F search.
+- Separate attended support from sound and optional AI. Embed the brand logo.
+- Add a speaker test and remove the camera shortcut. No audio input or device streaming.
+
 ## v0.3.0-preview.1
 
 - Optional, single-question local Ollama integration, manual Windows read-aloud and stop controls.
