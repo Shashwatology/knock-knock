@@ -5,7 +5,7 @@ using System.Net.NetworkInformation;
 using System.Reflection;
 using System.Windows.Forms;
 
-[assembly: AssemblyVersion("0.3.0.0")]
+[assembly: AssemblyVersion("0.4.0.0")]
 [assembly: AssemblyProduct("Knock Knock")]
 [assembly: AssemblyDescription("Attended support companion for Microsoft Quick Assist")]
 
@@ -104,21 +104,79 @@ internal sealed class Support : Form
 
     LocalHelp questions;
 
+    readonly TabControl sections = new TabControl { Dock = DockStyle.Fill, Padding = new Point(16,8) };
+    readonly Answers answers = new Answers();
+
+    static FlowLayoutPanel Page(TabPage tab)
+    {
+        var panel = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown,
+            WrapContents = false, AutoScroll = true, Padding = new Padding(18), BackColor = Color.White };
+        tab.Controls.Add(panel);
+        panel.Resize += delegate {
+            foreach (Control child in panel.Controls) {
+                if (child is Label) child.Width = Math.Max(270, panel.ClientSize.Width - 62);
+            }
+        };
+        return panel;
+    }
+
+    static Label Heading(string title)
+    {
+        var line = TextLine(title, 50);
+        line.Font = new Font("Segoe UI", 16, FontStyle.Bold);
+        return line;
+    }
+
+    protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+    {
+        if (keyData == (Keys.Control | Keys.F)) {
+            sections.SelectedIndex = 0;
+            answers.SearchFocus();
+            return true;
+        }
+        return base.ProcessCmdKey(ref msg, keyData);
+    }
+
     internal Support()
     {
-        Text = "Knock Knock | Attended support";
+        Text = "Knock Knock  |  Windows preview";
         Font = new Font("Segoe UI", 10);
         AutoScaleMode = AutoScaleMode.Font;
-        AutoScroll = true;
-        ClientSize = new Size(556, 754);
+        MinimumSize = new Size(560, 530);
+        ClientSize = new Size(730, 720);
         BackColor = Color.FromArgb(250,249,246);
         ForeColor = Color.FromArgb(22,22,22);
         StartPosition = FormStartPosition.CenterScreen;
-        var panel = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown,
-            WrapContents = false, AutoScroll = true, Padding = new Padding(20) };
-        Controls.Add(panel);
-        var title = TextLine("knock knock.", 60);
-        title.Font = new Font("Segoe UI", 24, FontStyle.Bold);
+        var shell = new TableLayoutPanel { Dock = DockStyle.Fill, RowCount = 3, ColumnCount = 1, Padding = new Padding(14) };
+        shell.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
+        shell.RowStyles.Add(new RowStyle(SizeType.Absolute,80));
+        shell.RowStyles.Add(new RowStyle(SizeType.Percent,100));
+        shell.RowStyles.Add(new RowStyle(SizeType.Absolute,42));
+        var header = new TableLayoutPanel { Dock = DockStyle.Fill, RowCount = 1, ColumnCount = 2 };
+        header.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,222));
+        header.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
+        var logo = new PictureBox { Dock = DockStyle.Fill, SizeMode = PictureBoxSizeMode.Zoom, AccessibleName = "Knock Knock" };
+        using (var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("brand.png"))
+        using (var bitmap = Image.FromStream(stream)) logo.Image = new Bitmap(bitmap);
+        logo.Disposed += delegate { logo.Image.Dispose(); };
+        header.Controls.Add(logo,0,0);
+        var tag = TextLine("Your computer is just a knock away.",48);
+        tag.Dock = DockStyle.Fill;
+        tag.TextAlign = ContentAlignment.MiddleRight;
+        header.Controls.Add(tag,1,0);
+        var library = new TabPage("Quick Answers") { BackColor = Color.White };
+        library.Controls.Add(answers);
+        var support = new TabPage("Get or give help");
+        var tools = new TabPage("Audio & AI");
+        sections.TabPages.AddRange(new [] { library, support, tools });
+        sections.SelectedIndex = 0;
+        shell.Controls.Add(header,0,0);
+        shell.Controls.Add(sections,0,1);
+        var footer = TextLine("No microphone or camera capture in Knock Knock.",36);
+        footer.Dock = DockStyle.Fill;
+        shell.Controls.Add(footer,0,2);
+        Controls.Add(shell);
+        var panel = Page(support);
         var launch = ActionButton("Open Quick Assist");
         launch.Click += OpenAssistant;
         role.SelectedIndexChanged += delegate { Instructions(); };
@@ -131,7 +189,7 @@ internal sealed class Support : Form
             timer.Start();
             Tick();
         };
-        var help = ActionButton("Local questions");
+        var help = ActionButton("Open local AI");
         help.Click += delegate {
             if (questions == null || questions.IsDisposed) {
                 questions = new LocalHelp();
@@ -141,16 +199,27 @@ internal sealed class Support : Form
                 questions.Activate();
             }
         };
-        var privacy = new FlowLayoutPanel { Width = 490, Height = 54 };
+        var speaker = ActionButton("Play test sound");
+        speaker.Click += delegate { System.Media.SystemSounds.Asterisk.Play(); };
         var mic = ActionButton("Mic privacy settings");
-        var camera = ActionButton("Camera privacy settings");
+        mic.BackColor = Color.White;
         mic.Click += delegate { OpenPrivacy("ms-settings:privacy-microphone"); };
-        camera.Click += delegate { OpenPrivacy("ms-settings:privacy-webcam"); };
-        privacy.Controls.AddRange(new Control[] { mic, camera });
-        panel.Controls.AddRange(new Control[] { title, network, TextLine("1   Choose your role", 32), role, steps, launch,
-            TextLine("Shortcut: Ctrl + Windows + Q. To stop sharing, choose Leave in Quick Assist.", 54),
-            TextLine("2   Optional reminder", 32), duration, start, clock,
-            TextLine("A reminder does not grant or end access. Closing Knock Knock cancels the reminder only. No connection codes are collected here.", 76), help, privacy });
+        var sound = Page(tools);
+        sound.Controls.AddRange(new Control[] {
+            Heading("Check your speakers"),
+            TextLine("Play the Windows alert sound on this laptop. If you hear nothing, check the output device, volume and sound scheme.", 72),
+            speaker,
+            TextLine("For a conversation, agree on a separate voice call. The button below opens Windows Settings only.", 65),
+            mic, Heading("Optional local AI"),
+            TextLine("Already using Ollama with gemma3:1b? Ask a question and choose whether to hear the answer. For built-in explanations, use Quick Answers.", 88),
+            help
+        });
+        panel.Controls.AddRange(new Control[] {
+            Heading("Attended support"), network, role, steps, launch,
+            TextLine("Choose Leave in Quick Assist to end sharing. Closing this window does not disconnect the call.", 60),
+            Heading("Reminder only"), duration, start, clock,
+            TextLine("A reminder cannot grant or end access. Closing Knock Knock cancels the reminder.", 60)
+        });
         Activated += delegate { UpdateNetwork(); };
         FormClosing += delegate(object sender, FormClosingEventArgs e) {
             if (deadline.HasValue && e.CloseReason == CloseReason.UserClosing)
@@ -187,6 +256,13 @@ internal sealed class Support : Form
                 if (!window.steps.Text.Contains("Help someone")) return 3;
                 window.UpdateNetwork();
                 if (!ModelChecks.Run()) return 4;
+                window.Show();
+                Application.DoEvents();
+                if (!Answers.Check()) return 5;
+                if (window.sections.SelectedIndex != 0) return 7;
+                window.sections.SelectedIndex = 2;
+                var msg = new Message();
+                if (!window.ProcessCmdKey(ref msg, Keys.Control | Keys.F) || window.sections.SelectedIndex != 0) return 6;
                 return 0;
             }
             Application.Run(window);
