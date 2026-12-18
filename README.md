@@ -46,6 +46,8 @@ The clock only moves when you tell it to. Reloading the page resets the simulati
 
 ## Under the hood
 
+[![Guest Pass checks](https://github.com/Shashwatology/knock-knock/actions/workflows/checks.yml/badge.svg)](https://github.com/Shashwatology/knock-knock/actions/workflows/checks.yml)
+
 The browser playground and the [Python reference model](demo.py) are independent simulations. The Python model also covers invitation reuse, wrong-device attempts and clock rollback. Neither is an authentication system.
 
 Run the reference scenario and tests from the repository root with Python 3.10+ and Node.js 20+.
@@ -71,6 +73,8 @@ Read the [proposed architecture](docs/design.md) and [engineering brief](docs/en
 
 ## Help shape Knock Knock
 
-Try the offline revocation scenario. **At what point did you know the guest could no longer reconnect?** Share feedback in [issue #3](https://github.com/Shashwatology/knock-knock/issues/3) with the exact step and what you expected to see. A single confusing label is a useful report.
+**Good first issue** · [Test keyboard navigation and phone layouts](https://github.com/Shashwatology/knock-knock/issues/2)
+
+Try the offline revocation scenario. **At what point did you know the guest could no longer reconnect?** [Open a feedback issue](https://github.com/Shashwatology/knock-knock/issues/new/choose) with the exact step and what you expected to see. A single confusing label is a useful report.
 
 [Contribution guide](CONTRIBUTING.md) · [Security policy](SECURITY.md) · [Release notes](CHANGELOG.md) · [Brand kit](docs/brand.md)
