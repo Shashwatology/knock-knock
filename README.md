@@ -15,7 +15,9 @@
 
 [![Windows companion](https://github.com/Shashwatology/knock-knock/actions/workflows/windows.yml/badge.svg)](https://github.com/Shashwatology/knock-knock/actions/workflows/windows.yml)
 
-**Attended support only.** Choose Get help or Give help, then open Microsoft Quick Assist. The receiving person approves screen sharing and any keyboard or mouse control separately. Use **Leave in Quick Assist** to disconnect.
+**Quick Answers opens first.** Press Ctrl+F to search 18 built-in Python, DSA and networking topics by English keywords or selected Hindi aliases. No terminal, model, API key or account needed. Try `स्टैक` or `binary search`. Answers are written in English.
+
+**Get or give help.** Choose Get help or Give help, then open Microsoft Quick Assist. The receiving person approves screen sharing and any keyboard or mouse control separately. Use **Leave in Quick Assist** to disconnect.
 
 - [Windows build and checksum](https://github.com/Shashwatology/knock-knock/releases) · [Two-laptop checklist](windows/README.md) · [Readiness review](docs/review.md)
 - Local reminders cover 10m, 15m, 1h, 2h, 24h and 48h. They cannot end a session or grant access.
@@ -23,7 +25,7 @@
 
 ### Optional local questions
 
-Type a question for a locally installed **Ollama · gemma3:1b** model. Answers appear as plain text. Read aloud, stop or clear on demand. No screen, microphone or camera feed enters the model. **Mic privacy settings** and **Camera privacy settings** open Windows Settings only.
+Type a question for a locally installed **Ollama · gemma3:1b** model. Answers appear as plain text. Read aloud, stop or clear on demand. No screen, microphone or camera feed enters the model. In **Audio & AI**, play a local test sound or open Windows microphone privacy settings. No recording or calls are started.
 
 [Setup and limitations](windows/README.md#local-questions-and-read-aloud) · [Product comparison and readiness](docs/product-review.md)
 
