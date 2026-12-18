@@ -21,6 +21,12 @@
 - Local reminders cover 10m, 15m, 1h, 2h, 24h and 48h. They cannot end a session or grant access.
 - Unsigned preview. Quick Assist handles the connection. No unattended access, automatic approval, or persistent background service.
 
+### Optional local questions
+
+Type a question for a locally installed **Ollama · gemma3:1b** model. Answers appear as plain text. Read aloud, stop or clear on demand. No screen, microphone or camera feed enters the model. **Mic privacy settings** and **Camera privacy settings** open Windows Settings only.
+
+[Setup and limitations](windows/README.md#local-questions-and-read-aloud) · [Product comparison and readiness](docs/product-review.md)
+
 ## Offline research playground
 
 The rest of this page describes a separate **simulation** of a proposed access policy. It cannot enforce permissions on Windows.

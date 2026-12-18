@@ -1,4 +1,4 @@
-# Windows attended support · Preview 1
+# Windows attended support · Preview 3
 
 Knock Knock opens Microsoft Quick Assist and runs a separate local reminder. **A person at the receiving laptop must approve sharing.** No unattended access, enforced time limit, automatic reconnection or microphone is included.
 
@@ -36,10 +36,22 @@ Report OS versions, whether networks differed, steps and outcomes only. Never po
 From the repository root in Windows PowerShell with .NET Framework 4.8 installed, run the following.
 
 ```powershell
-& "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:winexe /platform:anycpu /optimize+ /out:KnockKnock.exe /reference:System.Windows.Forms.dll /reference:System.Drawing.dll windows\KnockKnock.cs
+& "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /codepage:65001 /target:winexe /platform:anycpu /optimize+ /out:KnockKnock.exe /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Net.Http.dll /reference:System.Web.Extensions.dll /reference:Microsoft.CSharp.dll windows\KnockKnock.cs windows\LocalHelp.cs windows\ModelChecks.cs
 if ($LASTEXITCODE -ne 0) { throw "Compilation failed" }
 $test = Start-Process .\KnockKnock.exe -ArgumentList '--self-test' -PassThru -Wait
 if ($test.ExitCode -ne 0) { throw "Self-test failed" }
 ```
 
 [Microsoft Quick Assist documentation](https://learn.microsoft.com/en-us/windows/client-management/quick-assist)
+
+## Local questions and read-aloud
+
+The optional model is separate from Quick Assist. Install a trusted [Ollama](https://ollama.com/) runtime on your own Windows PC and download [Gemma 3 1B](https://ollama.com/library/gemma3:1b) with `ollama pull gemma3:1b`. Review the model terms. For offline testing disable cloud features using the [Ollama FAQ](https://docs.ollama.com/faq), restart the runtime and disconnect from the Internet after download.
+
+Open **Local questions** and type a short, non-sensitive question, for example “Show why binary search requires sorted input.” Select **Ask**. Only this question goes to the local service. It is a single-turn panel and does not remember previous questions. Select **Read aloud** only when appropriate. Anyone nearby may hear the answer. **Stop voice** stops playback. **Clear** clears the window, not third-party logs. Closing the panel cancels the client request. An already received request may still run in the local service.
+
+Test with Ollama stopped, a missing model, a Hindi question, cancellation, and a second question after clearing. Check that a shared desktop still shows the window. The on-screen time is end-to-end model response time. It does not measure remote desktop latency.
+
+**Mic privacy settings** and **Camera privacy settings** open [Windows Settings](https://learn.microsoft.com/en-us/windows/apps/develop/launch/launch-settings). These buttons neither grant permissions nor open media streams. To speak to someone during support, agree on a separate visible call.
+
+The fixed service at `127.0.0.1:11434` must be trusted. The app does not authenticate the local process. It has no model download, cloud fallback, screen feed, clipboard monitoring or command execution. Do not submit passwords or Quick Assist codes. The built-in checks use in-memory replies and do not exercise real hardware.
