@@ -1,5 +1,12 @@
 # Release notes
 
+## v0.5.0-preview.1
+
+- Open on attended support. Ask before every Quick Assist launch, defaulting to No.
+- Close local questions and pause reopening them for this instance until explicit acknowledgement.
+- Test cancellation, repeat attempts, reentrant launch prevention, failed launch and manual resume with a fake launcher.
+- Screen and input permissions remain in Quick Assist. No session detection, remote microphone, background agent or automatic disconnection.
+
 ## v0.4.0-preview.1
 
 - Start with 18 offline explanations and examples, subject filters, selected Hindi aliases and Ctrl+F search.
