@@ -1,2 +1,76 @@
-# knock-knock
-Your computer is just a knock away. An offline remote desktop playground for testing time-limited guest passes, power cuts and revocation.
+<p align="center">
+  <img src="assets/knock-knock.png" width="620" alt="Knock Knock">
+</p>
+<h1 align="center">Your computer is just a knock away.</h1>
+<p align="center">A remote desktop experiment with guest passes that expire on time, even after a reboot.</p>
+<p align="center">
+  <a href="#try-it-in-60-seconds">Try the demo</a> ·
+  <a href="docs/design.md">Architecture</a> ·
+  <a href="#roadmap">Roadmap</a> ·
+  <a href="CONTRIBUTING.md">Contribute</a> ·
+  <a href="SECURITY.md">Security</a>
+</p>
+
+> **v0.1.0 · Offline playground** &nbsp; Runs in your browser with no account or install. All devices and events are simulated. No live remote access, audio capture or production service is available.
+
+## What happens when the power goes out?
+
+You give Ravi a day to help with your laptop. Two hours later the power cuts out. When the laptop comes back, should Ravi have to ask again? Should he get another 24 hours?
+
+**He gets the remaining 22 hours.** If you revoked his pass while the laptop was offline, he gets none.
+
+| Monday, 10 AM | Monday, noon | Tuesday, 10 AM |
+| --- | --- | --- |
+| Guest Pass starts | Laptop comes back online | Original deadline |
+| Ravi connects | Ravi reconnects with 22h left | Viewing ends automatically |
+
+## Try it in 60 seconds
+
+Download the [source ZIP](https://github.com/Shashwatology/knock-knock/archive/refs/heads/main.zip) or use **Code → Download ZIP**, extract it, and open [index.html](index.html) in your browser. Keep the assets folder next to it.
+
+1. Choose **24 hours** and press **Connect** on Ravi’s phone.
+2. Select **Power off**, **+ 2 hours**, then **Power on**. Connect again and check the time left.
+3. Select **Jump to expiry**. Try connecting once more.
+4. Reset and try revoking the pass while the laptop is offline.
+
+The clock only moves when you tell it to. Reloading the page resets the simulation.
+
+## Who’s there?
+
+| Control | Effect |
+| --- | --- |
+| **Disconnect** | End this session. The guest can return while the pass is valid. |
+| **Revoke pass** | End viewing and block future connections with this pass. |
+| **Power off** | Drop the session without extending the deadline. |
+| **Reset** | Start a fresh fictional scenario. This is a demo control only. |
+
+## Under the hood
+
+The browser playground and the [Python reference model](demo.py) are independent simulations. The Python model also covers invitation reuse, wrong-device attempts and clock rollback. Neither is an authentication system.
+
+Run the reference scenario and tests from the repository root with Python 3.10+ and Node.js 20+.
+
+```sh
+python demo.py
+python -m unittest -v
+node tests/playground.mjs
+```
+
+No third-party packages are required. On Windows, substitute `py` for `python` if needed.
+
+## Roadmap
+
+- [x] Simulate 24h and 48h passes, outages, expiry and revocation.
+- [x] Add a two-sided playground and automated policy checks.
+- [ ] Test the experience with keyboard and screen-reader users.
+- [ ] Review device enrollment, time verification and lost-device recovery.
+- [ ] Pilot visible, owner-approved, view-only sessions on test devices.
+- [ ] Evaluate separate permissions for control, files and audio.
+
+Read the [proposed architecture](docs/design.md) and [engineering brief](docs/engineering-brief.md) for the decisions behind the roadmap.
+
+## Help shape Knock Knock
+
+Try the offline revocation scenario. **At what point did you know the guest could no longer reconnect?** Share feedback in [issue #3](https://github.com/Shashwatology/knock-knock/issues/3) with the exact step and what you expected to see. A single confusing label is a useful report.
+
+[Contribution guide](CONTRIBUTING.md) · [Security policy](SECURITY.md) · [Release notes](CHANGELOG.md) · [Brand kit](docs/brand.md)
