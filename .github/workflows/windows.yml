@@ -27,7 +27,11 @@ jobs:
           & $compiler /nologo /codepage:65001 /target:winexe /platform:anycpu /optimize+ /out:KnockKnock.exe /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Net.Http.dll /reference:System.Web.Extensions.dll /reference:Microsoft.CSharp.dll windows\KnockKnock.cs windows\LocalHelp.cs windows\ModelChecks.cs windows\Answers.cs /resource:assets\knock-knock.png,brand.png
           if ($LASTEXITCODE -ne 0) { throw 'Compilation failed' }
           $test = Start-Process -FilePath .\KnockKnock.exe -ArgumentList '--self-test' -PassThru
-          if (!$test.WaitForExit(30000) -or $test.ExitCode -ne 0) { throw 'Windows self-test failed' }
+          if (!$test.WaitForExit(30000)) { throw 'Windows self-test timed out' }
+          $checks = @{ 1='durations'; 2='timer'; 3='support roles'; 4='local model'; 5='library'; 6='search shortcut'; 7='initial tab' }
+          if ($test.ExitCode -ne 0) {
+            throw "Windows self-test failed: $($test.ExitCode) $($checks[$test.ExitCode])"
+          }
           $hash = (Get-FileHash KnockKnock.exe -Algorithm SHA256).Hash
           "$hash  KnockKnock.exe" | Set-Content SHA256SUMS.txt -Encoding ascii
           Write-Output "SHA256 $hash"
