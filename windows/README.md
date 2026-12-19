@@ -1,4 +1,4 @@
-# Windows attended support · Preview 5
+# Windows attended support · Preview 6
 
 Knock Knock opens Microsoft Quick Assist and runs a separate local reminder. **A person at the receiving laptop must approve sharing.** No unattended access, enforced time limit, automatic reconnection or microphone is included.
 
@@ -10,7 +10,9 @@ Before requesting launch, Knock Knock closes its local AI window, cancels the cl
 
 You can skip the terminal and model setup. In **Quick Answers**, press Ctrl+F and try `stack`, `स्टैक`, `binary search` or `DNS`. Pick a subject or use All. Select a topic to see the written explanation and example in English. This is keyword search across 18 built-in entries. No remote queries, account, model or API key are needed. No match ever triggers AI.
 
-**Get or give help** contains Quick Assist and the optional reminder. **Audio & AI** contains a local Windows sound test, a mic privacy shortcut and the optional local model. Test sound depends on the Windows sound scheme and volume. It does not test a remote connection or use the microphone. Camera controls are absent.
+**Get or give help** contains Quick Assist, launch failure recovery (`Ctrl + Windows + Q`), an optional local reminder (10m, 15m, 30m, 1h, 2h, 6h, 12h, 24h, 25h, 48h, or custom minutes) with start/end/timezone status and pause/resume controls, and an opt-in **Minimize to system tray** toggle. **Audio & AI** contains a local Windows sound test, a mic privacy shortcut and the optional local model. Test sound depends on the Windows sound scheme and volume. It does not test a remote connection or use the microphone. Camera controls are absent.
+
+Pause mutes the alert and freezes the displayed countdown. The deadline still applies. If it passes while paused, the status changes to Due without a popup. The tray icon is off by default. Enable it to minimize to the tray, double-click to restore, or choose Exit. Exit asks before cancelling an active reminder. Copy answer writes to the system clipboard, which may have history or sync enabled. Clear does not erase clipboard history.
 
 ## Before the call
 
@@ -62,7 +64,7 @@ if ($test.ExitCode -ne 0) { throw "Self-test failed" }
 
 The optional model is separate from Quick Assist. Install a trusted [Ollama](https://ollama.com/) runtime on your own Windows PC and download [Gemma 3 1B](https://ollama.com/library/gemma3:1b) with `ollama pull gemma3:1b`. Review the model terms. For offline testing disable cloud features using the [Ollama FAQ](https://docs.ollama.com/faq), restart the runtime and disconnect from the Internet after download.
 
-Select **Audio & AI → Open local AI** and type a short, non-sensitive question, for example “Show why binary search requires sorted input.” Select **Ask**. Only this question goes to the local service. It is a single-turn panel and does not remember previous questions. Select **Read aloud** only when appropriate. Anyone nearby may hear the answer. **Stop voice** stops playback. **Clear** clears the window, not third-party logs. Closing the panel cancels the client request. An already received request may still run in the local service.
+Select **Audio & AI → Open local AI** and type a short, non-sensitive question, for example “Show why binary search requires sorted input.” Select **Check model** to verify whether `127.0.0.1:11434` is reachable and `gemma3:1b` is available locally, or select **Ask**. Only this question goes to the local service. It is a single-turn panel and does not remember previous questions. Select **Copy answer** to copy the response text, or **Read aloud** only when appropriate. Anyone nearby may hear the answer. **Stop voice** stops playback. **Clear** clears the window, not third-party logs. Closing the panel cancels the client request. An already received request may still run in the local service.
 
 Test with Ollama stopped, a missing model, a Hindi question, cancellation, and a second question after clearing. Check that a shared desktop still shows the window. The on-screen time is end-to-end model response time. It does not measure remote desktop latency.
 

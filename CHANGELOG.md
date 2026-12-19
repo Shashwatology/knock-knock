@@ -1,5 +1,16 @@
 # Release notes
 
+## v0.6.0-preview.1
+
+- Expand local reminder durations to 10m, 15m, 30m, 1h, 2h, 6h, 12h, 24h, 25h, 48h, and custom minutes (1–10080).
+- Display start time, end time, remaining time, local timezone, and reminder status (Inactive, Active, Paused, Due/expired), plus Pause/Resume reminder controls.
+- Add opt-in Minimize to system tray with a tray icon, status menu, and clean exit disposal.
+- Add Copy answer and Check model (`http://127.0.0.1:11434/api/tags`) controls to Local questions.
+- Add Quick Assist `Ctrl + Windows + Q` recovery guidance on launch failure.
+- Expand Windows `--self-test` checks (exit codes 9–12 and model tag availability checks).
+
+- Keep the original deadline while paused, confirm tray Exit during active reminders and require an exact model name.
+
 ## v0.5.0-preview.1
 
 - Open on attended support. Ask before every Quick Assist launch, defaulting to No.

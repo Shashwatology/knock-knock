@@ -10,6 +10,7 @@ using System.Windows.Forms;
 internal static class LocalModel
 {
     internal const string Endpoint = "http://127.0.0.1:11434/api/generate";
+    internal const string TagsEndpoint = "http://127.0.0.1:11434/api/tags";
     internal const string Model = "gemma3:1b";
 
     internal static HttpClient Client()
@@ -23,6 +24,35 @@ internal static class LocalModel
     {
         public string response { get; set; }
         public bool done { get; set; }
+    }
+
+    internal sealed class TagList
+    {
+        public TagItem[] models { get; set; }
+    }
+
+    internal sealed class TagItem
+    {
+        public string name { get; set; }
+    }
+
+    internal static async Task<string> CheckAvailability(HttpClient client, CancellationToken token)
+    {
+        using (var result = await client.GetAsync(TagsEndpoint, token).ConfigureAwait(false)) {
+            result.EnsureSuccessStatusCode();
+            var value = await result.Content.ReadAsStringAsync().ConfigureAwait(false);
+            token.ThrowIfCancellationRequested();
+            var json = new JavaScriptSerializer { MaxJsonLength = 131072, RecursionLimit = 12 };
+            var parsed = json.Deserialize<TagList>(value);
+            if (parsed != null && parsed.models != null) {
+                foreach (var item in parsed.models) {
+                    if (item != null && !String.IsNullOrEmpty(item.name) &&
+                        item.name.Equals(Model, StringComparison.OrdinalIgnoreCase))
+                        return "Model ready: " + item.name + " is available locally.";
+                }
+            }
+            return "Ollama is running, but " + Model + " is missing. Run: ollama pull " + Model;
+        }
     }
 
     internal static async Task<string> Ask(HttpClient client, string text, CancellationToken token)
@@ -52,7 +82,8 @@ internal sealed class LocalHelp : Form
     readonly TextBox output = new TextBox { Multiline = true, ReadOnly = true,
         AccessibleName = "Model answer", ScrollBars = ScrollBars.Vertical, Dock = DockStyle.Fill };
     readonly Label status = new Label { Text = "Ready. Only the current question is sent.", Dock = DockStyle.Fill };
-    readonly Button ask = Command("&Ask"), cancel = Command("&Cancel"), read = Command("&Read aloud");
+    readonly Button ask = Command("&Ask"), cancel = Command("&Cancel"), read = Command("&Read aloud"),
+        copy = Command("Cop&y answer"), checkModel = Command("Check &model");
     CancellationTokenSource pending;
     dynamic voice;
 
@@ -78,19 +109,29 @@ internal sealed class LocalHelp : Form
         var stop = Command("&Stop voice");
         var actions = new FlowLayoutPanel { Dock = DockStyle.Fill };
         var speech = new FlowLayoutPanel { Dock = DockStyle.Fill };
-        actions.Controls.AddRange(new Control[] { ask, cancel, clear });
-        speech.Controls.AddRange(new Control[] { read, stop });
+        actions.Controls.AddRange(new Control[] { ask, cancel, clear, checkModel });
+        speech.Controls.AddRange(new Control[] { copy, read, stop });
         grid.Controls.Add(info,0,0); grid.Controls.Add(input,0,1);
         grid.Controls.Add(actions,0,2); grid.Controls.Add(status,0,3);
         grid.Controls.Add(output,0,4); grid.Controls.Add(speech,0,5);
         Controls.Add(grid);
         ask.BackColor = Color.FromArgb(255,207,0);
-        read.Enabled = cancel.Enabled = false;
+        read.Enabled = cancel.Enabled = copy.Enabled = false;
         ask.Click += Send;
         cancel.Click += delegate { CancelRequest(); };
+        checkModel.Click += CheckModel;
+        copy.Click += delegate {
+            if (String.IsNullOrEmpty(output.Text)) return;
+            try {
+                Clipboard.SetText(output.Text);
+                status.Text = "Answer copied to clipboard.";
+            } catch (System.Runtime.InteropServices.ExternalException) {
+                status.Text = "Clipboard unavailable. Select the text and press Ctrl+C.";
+            }
+        };
         clear.Click += delegate {
             CancelRequest(); StopVoice(); input.Clear(); output.Clear();
-            read.Enabled = false; status.Text = "Cleared this window."; input.Focus();
+            read.Enabled = copy.Enabled = false; status.Text = "Cleared this window."; input.Focus();
         };
         read.Click += delegate {
             try {
@@ -116,12 +157,34 @@ internal sealed class LocalHelp : Form
         status.Text = "Request cancelled in Knock Knock.";
     }
 
+    async void CheckModel(object sender, EventArgs e)
+    {
+        if (pending != null) return;
+        ask.Enabled = checkModel.Enabled = false;
+        status.Text = "Checking local Ollama on 127.0.0.1:11434…";
+        using (var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5))) {
+            try {
+                pending = cts;
+                string msg = await LocalModel.CheckAvailability(client, cts.Token);
+                if (!IsDisposed && !cts.IsCancellationRequested) status.Text = msg;
+            } catch (Exception) {
+                if (!IsDisposed && !cts.IsCancellationRequested) status.Text = "Local Ollama not reachable on 127.0.0.1:11434. Use Quick Answers offline or start Ollama.";
+            } finally {
+                pending = null;
+                if (!IsDisposed) {
+                    if (cts.IsCancellationRequested && status.Text.StartsWith("Checking")) status.Text = "Model check timed out.";
+                    ask.Enabled = checkModel.Enabled = true;
+                }
+            }
+        }
+    }
+
     async void Send(object sender, EventArgs e)
     {
         if (pending != null || String.IsNullOrWhiteSpace(input.Text)) return;
         StopVoice();
         output.Clear();
-        ask.Enabled = read.Enabled = false;
+        checkModel.Enabled = ask.Enabled = read.Enabled = copy.Enabled = false;
         input.ReadOnly = cancel.Enabled = true;
         status.Text = "Waiting for the local model…";
         var clock = System.Diagnostics.Stopwatch.StartNew();
@@ -131,7 +194,7 @@ internal sealed class LocalHelp : Form
                 string answer = await LocalModel.Ask(client, input.Text.Trim(), request.Token);
                 if (request.IsCancellationRequested || IsDisposed) return;
                 output.Text = answer;
-                read.Enabled = true;
+                read.Enabled = copy.Enabled = true;
                 status.Text = "Response received in " + clock.Elapsed.TotalSeconds.ToString("0.0") + " seconds.";
             } catch (Exception ex) {
                 if (!IsDisposed && !request.IsCancellationRequested)
@@ -140,7 +203,7 @@ internal sealed class LocalHelp : Form
             } finally {
                 pending = null;
                 if (!IsDisposed) {
-                    cancel.Enabled = input.ReadOnly = false; ask.Enabled = true;
+                    cancel.Enabled = input.ReadOnly = false; checkModel.Enabled = ask.Enabled = true;
                 }
             }
         }
