@@ -11,6 +11,56 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 
+internal enum AuthState
+{
+    SignedOut,
+    Initializing,
+    DiscoveringProvider,
+    WaitingForBrowser,
+    ValidatingIdentity,
+    Authenticated,
+    Expired,
+    Cancelled,
+    Failed,
+    SigningOut
+}
+
+internal enum OidcFailureReason
+{
+    InvalidConfiguration,
+    InvalidMetadata,
+    NetworkFailure,
+    Timeout,
+    Cancelled,
+    StateMismatch,
+    ReusedCallback,
+    MissingCode,
+    MissingIdToken,
+    UnsupportedAlgorithm,
+    InvalidSignature,
+    MissingOrUnknownKey,
+    IssuerMismatch,
+    AudienceMismatch,
+    MissingSubject,
+    MissingOrMismatchedNonce,
+    TokenExpired,
+    TokenNotYetValid,
+    MissingIat,
+    InvalidClaimType,
+    StorageError,
+    ProviderMismatch,
+    UnexpectedError
+}
+
+internal sealed class OidcValidationException : Exception
+{
+    internal readonly OidcFailureReason Reason;
+    internal OidcValidationException(OidcFailureReason reason, string message) : base(message)
+    {
+        Reason = reason;
+    }
+}
+
 internal sealed class OidcMetadata
 {
     internal string Issuer;
@@ -64,12 +114,13 @@ internal static class OidcClient
 
     internal static byte[] DecodeBase64Url(string input)
     {
-        if (String.IsNullOrEmpty(input)) throw new FormatException("Empty base64url segment.");
+        if (String.IsNullOrEmpty(input))
+            throw new OidcValidationException(OidcFailureReason.InvalidSignature, "Empty base64url segment.");
         string s = input.Replace('-', '+').Replace('_', '/');
         switch (s.Length % 4) {
             case 2: s += "=="; break;
             case 3: s += "="; break;
-            case 1: throw new FormatException("Invalid base64url length.");
+            case 1: throw new OidcValidationException(OidcFailureReason.InvalidSignature, "Invalid base64url length.");
         }
         return Convert.FromBase64String(s);
     }
@@ -94,15 +145,24 @@ internal static class OidcClient
         return Uri.TryCreate(url, UriKind.Absolute, out uri) && uri.Scheme == Uri.UriSchemeHttps;
     }
 
+    internal static bool IsAllowedEndpointUrl(string url, bool allowLoopbackHttpForTests)
+    {
+        Uri uri;
+        if (!Uri.TryCreate(url, UriKind.Absolute, out uri)) return false;
+        if (uri.Scheme == Uri.UriSchemeHttps) return true;
+        if (allowLoopbackHttpForTests && uri.Scheme == Uri.UriSchemeHttp && uri.IsLoopback) return true;
+        return false;
+    }
+
     internal static string NormalizeIssuer(string issuer)
     {
         return String.IsNullOrEmpty(issuer) ? "" : issuer.Trim().TrimEnd('/');
     }
 
     internal static string BuildAuthorizationUrl(string authEndpoint, string clientId, string redirectUri,
-        string state, string nonce, string codeChallenge)
+        string state, string nonce, string codeChallenge, bool forceLogin = false)
     {
-        return authEndpoint +
+        string url = authEndpoint +
             "?response_type=code" +
             "&client_id=" + Uri.EscapeDataString(clientId) +
             "&redirect_uri=" + Uri.EscapeDataString(redirectUri) +
@@ -111,66 +171,109 @@ internal static class OidcClient
             "&nonce=" + Uri.EscapeDataString(nonce) +
             "&code_challenge=" + Uri.EscapeDataString(codeChallenge) +
             "&code_challenge_method=S256";
+        if (forceLogin) url += "&prompt=login";
+        return url;
+    }
+
+    internal static async Task<HttpListenerContext> WaitForCallbackAsync(
+        HttpListener listener, CancellationToken cancelToken, int timeoutMs)
+    {
+        using (var timeoutCts = new CancellationTokenSource(timeoutMs))
+        using (var linked = CancellationTokenSource.CreateLinkedTokenSource(cancelToken, timeoutCts.Token))
+        using (linked.Token.Register(delegate {
+            try { listener.Stop(); }
+            catch (ObjectDisposedException) {}
+            catch (HttpListenerException) {}
+        })) {
+            try {
+                return await listener.GetContextAsync().ConfigureAwait(false);
+            } catch (HttpListenerException) {
+                if (cancelToken.IsCancellationRequested)
+                    throw new OidcValidationException(OidcFailureReason.Cancelled, "Browser authentication was cancelled.");
+                if (timeoutCts.IsCancellationRequested)
+                    throw new OidcValidationException(OidcFailureReason.Timeout, "Timed out waiting for browser authentication callback.");
+                throw;
+            } catch (ObjectDisposedException) {
+                if (cancelToken.IsCancellationRequested)
+                    throw new OidcValidationException(OidcFailureReason.Cancelled, "Browser authentication was cancelled.");
+                if (timeoutCts.IsCancellationRequested)
+                    throw new OidcValidationException(OidcFailureReason.Timeout, "Timed out waiting for browser authentication callback.");
+                throw;
+            }
+        }
     }
 
     internal static string ValidateCallback(string code, string returnedState, string error,
         string expectedState, ref bool consumed)
     {
-        if (consumed) throw new InvalidOperationException("Authentication callback has already been used.");
+        if (consumed)
+            throw new OidcValidationException(OidcFailureReason.ReusedCallback, "Authentication callback has already been used.");
         consumed = true;
         if (!String.IsNullOrEmpty(error))
-            throw new InvalidOperationException("Authentication cancelled or denied by provider (" + error + ").");
+            throw new OidcValidationException(OidcFailureReason.Cancelled, "Authentication cancelled or denied by provider (" + error + ").");
         if (String.IsNullOrEmpty(expectedState) || returnedState != expectedState)
-            throw new InvalidOperationException("OIDC state mismatch.");
+            throw new OidcValidationException(OidcFailureReason.StateMismatch, "OIDC state mismatch.");
         if (String.IsNullOrWhiteSpace(code))
-            throw new InvalidOperationException("Authorization code missing from callback.");
+            throw new OidcValidationException(OidcFailureReason.MissingCode, "Authorization code missing from callback.");
         return code;
     }
 
-    internal static async Task<OidcMetadata> DiscoverAsync(HttpClient http, string issuer, CancellationToken token)
+    internal static async Task<OidcMetadata> DiscoverAsync(
+        HttpClient http, string issuer, CancellationToken token, bool allowLoopbackHttpForTests = false)
     {
-        if (!IsValidHttpsUrl(issuer)) throw new ArgumentException("Issuer must be a valid HTTPS URL.");
+        if (!IsAllowedEndpointUrl(issuer, allowLoopbackHttpForTests))
+            throw new OidcValidationException(OidcFailureReason.InvalidConfiguration, "Issuer must be a valid HTTPS URL.");
         string normalized = NormalizeIssuer(issuer);
         string wellKnown = normalized + "/.well-known/openid-configuration";
         using (var res = await http.GetAsync(wellKnown, token).ConfigureAwait(false)) {
-            res.EnsureSuccessStatusCode();
+            if (!res.IsSuccessStatusCode)
+                throw new OidcValidationException(OidcFailureReason.NetworkFailure, "Provider metadata endpoint returned HTTP " + (int)res.StatusCode + ".");
             string body = await res.Content.ReadAsStringAsync().ConfigureAwait(false);
             var json = new JavaScriptSerializer { MaxJsonLength = 131072, RecursionLimit = 8 };
-            var doc = json.Deserialize<Dictionary<string, object>>(body);
+            Dictionary<string, object> doc;
+            try { doc = json.Deserialize<Dictionary<string, object>>(body); }
+            catch (Exception) {
+                throw new OidcValidationException(OidcFailureReason.InvalidMetadata, "Discovery metadata is not valid JSON.");
+            }
             if (doc == null || !doc.ContainsKey("authorization_endpoint") ||
                 !doc.ContainsKey("token_endpoint") || !doc.ContainsKey("jwks_uri"))
-                throw new FormatException("Discovery document missing required OIDC endpoints or jwks_uri.");
-            string docIssuer = doc.ContainsKey("issuer") ? NormalizeIssuer(Convert.ToString(doc["issuer"])) : "";
+                throw new OidcValidationException(OidcFailureReason.InvalidMetadata, "Discovery document missing required OIDC endpoints or jwks_uri.");
+            string docIssuer = doc.ContainsKey("issuer") && doc["issuer"] is string
+                ? NormalizeIssuer((string)doc["issuer"]) : "";
             if (docIssuer != normalized)
-                throw new FormatException("Discovery issuer does not match configured issuer.");
+                throw new OidcValidationException(OidcFailureReason.InvalidMetadata, "Discovery issuer does not match configured issuer.");
+            if (!(doc["authorization_endpoint"] is string) || !(doc["token_endpoint"] is string) || !(doc["jwks_uri"] is string))
+                throw new OidcValidationException(OidcFailureReason.InvalidMetadata, "Discovery endpoints must be JSON strings.");
             var meta = new OidcMetadata {
                 Issuer = docIssuer,
-                AuthorizationEndpoint = Convert.ToString(doc["authorization_endpoint"]),
-                TokenEndpoint = Convert.ToString(doc["token_endpoint"]),
-                JwksUri = Convert.ToString(doc["jwks_uri"])
+                AuthorizationEndpoint = (string)doc["authorization_endpoint"],
+                TokenEndpoint = (string)doc["token_endpoint"],
+                JwksUri = (string)doc["jwks_uri"]
             };
-            if (!IsValidHttpsUrl(meta.AuthorizationEndpoint) ||
-                !IsValidHttpsUrl(meta.TokenEndpoint) ||
-                !IsValidHttpsUrl(meta.JwksUri))
-                throw new FormatException("OIDC endpoints and jwks_uri must use HTTPS.");
+            if (!IsAllowedEndpointUrl(meta.AuthorizationEndpoint, allowLoopbackHttpForTests) ||
+                !IsAllowedEndpointUrl(meta.TokenEndpoint, allowLoopbackHttpForTests) ||
+                !IsAllowedEndpointUrl(meta.JwksUri, allowLoopbackHttpForTests))
+                throw new OidcValidationException(OidcFailureReason.InvalidMetadata, "OIDC endpoints and jwks_uri must use HTTPS.");
             return meta;
         }
     }
 
     internal static async Task<List<Dictionary<string, object>>> FetchJwksAsync(
-        HttpClient http, string jwksUri, CancellationToken token)
+        HttpClient http, string jwksUri, CancellationToken token, bool allowLoopbackHttpForTests = false)
     {
-        if (!IsValidHttpsUrl(jwksUri)) throw new ArgumentException("jwks_uri must use HTTPS.");
+        if (!IsAllowedEndpointUrl(jwksUri, allowLoopbackHttpForTests))
+            throw new OidcValidationException(OidcFailureReason.InvalidMetadata, "jwks_uri must use HTTPS.");
         using (var res = await http.GetAsync(jwksUri, token).ConfigureAwait(false)) {
-            res.EnsureSuccessStatusCode();
+            if (!res.IsSuccessStatusCode)
+                throw new OidcValidationException(OidcFailureReason.NetworkFailure, "JWKS endpoint returned HTTP " + (int)res.StatusCode + ".");
             string body = await res.Content.ReadAsStringAsync().ConfigureAwait(false);
             var json = new JavaScriptSerializer { MaxJsonLength = 262144, RecursionLimit = 10 };
             var doc = json.Deserialize<Dictionary<string, object>>(body);
             if (doc == null || !doc.ContainsKey("keys"))
-                throw new FormatException("JWKS response missing keys array.");
+                throw new OidcValidationException(OidcFailureReason.InvalidMetadata, "JWKS response missing keys array.");
             var rawKeys = doc["keys"] as ArrayList;
             if (rawKeys == null || rawKeys.Count == 0)
-                throw new FormatException("JWKS contains no keys.");
+                throw new OidcValidationException(OidcFailureReason.InvalidMetadata, "JWKS contains no keys.");
             var list = new List<Dictionary<string, object>>();
             foreach (object item in rawKeys) {
                 var key = item as Dictionary<string, object>;
@@ -182,12 +285,12 @@ internal static class OidcClient
 
     static bool VerifyRs256WithKey(byte[] signingInput, byte[] signature, Dictionary<string, object> jwk)
     {
-        string kty = jwk.ContainsKey("kty") ? Convert.ToString(jwk["kty"]) : "";
+        string kty = jwk.ContainsKey("kty") && jwk["kty"] is string ? (string)jwk["kty"] : "";
         if (kty != "RSA") return false;
-        if (jwk.ContainsKey("alg") && Convert.ToString(jwk["alg"]) != "RS256") return false;
-        if (!jwk.ContainsKey("n") || !jwk.ContainsKey("e")) return false;
-        byte[] modulus = DecodeBase64Url(Convert.ToString(jwk["n"]));
-        byte[] exponent = DecodeBase64Url(Convert.ToString(jwk["e"]));
+        if (jwk.ContainsKey("alg") && (!(jwk["alg"] is string) || (string)jwk["alg"] != "RS256")) return false;
+        if (!jwk.ContainsKey("n") || !jwk.ContainsKey("e") || !(jwk["n"] is string) || !(jwk["e"] is string)) return false;
+        byte[] modulus = DecodeBase64Url((string)jwk["n"]);
+        byte[] exponent = DecodeBase64Url((string)jwk["e"]);
         using (var rsa = new RSACryptoServiceProvider()) {
             rsa.ImportParameters(new RSAParameters { Modulus = modulus, Exponent = exponent });
             return rsa.VerifyData(signingInput, CryptoConfig.MapNameToOID("SHA256"), signature);
@@ -197,9 +300,9 @@ internal static class OidcClient
     static Dictionary<string, object> FindMatchingKey(List<Dictionary<string, object>> keys, string kid)
     {
         foreach (var k in keys) {
-            if (!k.ContainsKey("kty") || Convert.ToString(k["kty"]) != "RSA") continue;
+            if (!k.ContainsKey("kty") || !(k["kty"] is string) || (string)k["kty"] != "RSA") continue;
             if (!String.IsNullOrEmpty(kid)) {
-                string keyId = k.ContainsKey("kid") ? Convert.ToString(k["kid"]) : "";
+                string keyId = k.ContainsKey("kid") && k["kid"] is string ? (string)k["kid"] : "";
                 if (keyId == kid) return k;
             } else if (keys.Count == 1) {
                 return k;
@@ -208,105 +311,147 @@ internal static class OidcClient
         return null;
     }
 
-    static long ReadUnixClaim(Dictionary<string, object> claims, string name, bool required)
+    static long ReadStrictUnixClaim(Dictionary<string, object> claims, string name, bool required, OidcFailureReason missingReason)
     {
         if (!claims.ContainsKey(name) || claims[name] == null) {
-            if (required) throw new InvalidOperationException("ID token missing required claim: " + name);
+            if (required) throw new OidcValidationException(missingReason, "ID token missing required claim: " + name);
             return 0;
         }
-        long val;
-        if (!Int64.TryParse(Convert.ToString(claims[name]), out val))
-            throw new FormatException("ID token claim is not a valid timestamp: " + name);
+        object raw = claims[name];
+        if (raw is int) return (int)raw;
+        if (raw is long) return (long)raw;
+        if (raw is decimal) {
+            decimal d = (decimal)raw;
+            if (decimal.Truncate(d) != d)
+                throw new OidcValidationException(OidcFailureReason.InvalidClaimType, "ID token claim must be an integer timestamp: " + name);
+            return (long)d;
+        }
+        if (raw is double) {
+            double d = (double)raw;
+            if (Double.IsNaN(d) || Double.IsInfinity(d) || Math.Truncate(d) != d)
+                throw new OidcValidationException(OidcFailureReason.InvalidClaimType, "ID token claim must be an integer timestamp: " + name);
+            return (long)d;
+        }
+        throw new OidcValidationException(OidcFailureReason.InvalidClaimType, "ID token claim has invalid JSON type (expected integer): " + name);
+    }
+
+    static string ReadStrictStringClaim(Dictionary<string, object> claims, string name, bool required, OidcFailureReason missingReason)
+    {
+        if (!claims.ContainsKey(name) || claims[name] == null) {
+            if (required) throw new OidcValidationException(missingReason, "ID token missing required claim: " + name);
+            return null;
+        }
+        if (!(claims[name] is string))
+            throw new OidcValidationException(OidcFailureReason.InvalidClaimType, "ID token claim has invalid JSON type (expected string): " + name);
+        string val = (string)claims[name];
+        if (required && String.IsNullOrWhiteSpace(val))
+            throw new OidcValidationException(missingReason, "ID token claim is empty: " + name);
         return val;
     }
 
     static void ValidateAudience(Dictionary<string, object> claims, string expectedClientId)
     {
         if (!claims.ContainsKey("aud") || claims["aud"] == null)
-            throw new InvalidOperationException("ID token missing aud claim.");
+            throw new OidcValidationException(OidcFailureReason.AudienceMismatch, "ID token missing aud claim.");
         var audList = claims["aud"] as ArrayList;
         if (audList != null) {
             bool found = false;
             foreach (object item in audList) {
-                if (Convert.ToString(item) == expectedClientId) { found = true; break; }
+                if (!(item is string))
+                    throw new OidcValidationException(OidcFailureReason.InvalidClaimType, "ID token aud array contains non-string entry.");
+                if ((string)item == expectedClientId) found = true;
             }
-            if (!found) throw new InvalidOperationException("ID token audience does not include this client.");
+            if (!found)
+                throw new OidcValidationException(OidcFailureReason.AudienceMismatch, "ID token audience does not include this client.");
             if (audList.Count > 1) {
-                string azp = claims.ContainsKey("azp") ? Convert.ToString(claims["azp"]) : "";
+                string azp = ReadStrictStringClaim(claims, "azp", true, OidcFailureReason.AudienceMismatch);
                 if (azp != expectedClientId)
-                    throw new InvalidOperationException("ID token azp does not match client_id.");
+                    throw new OidcValidationException(OidcFailureReason.AudienceMismatch, "ID token azp does not match client_id.");
             }
             return;
         }
-        if (Convert.ToString(claims["aud"]) != expectedClientId)
-            throw new InvalidOperationException("ID token audience mismatch.");
+        string singleAud = ReadStrictStringClaim(claims, "aud", true, OidcFailureReason.AudienceMismatch);
+        if (singleAud != expectedClientId)
+            throw new OidcValidationException(OidcFailureReason.AudienceMismatch, "ID token audience mismatch.");
     }
 
     internal static async Task<Dictionary<string, object>> ValidateIdTokenAsync(
         HttpClient http, OidcMetadata meta, string idToken, string expectedClientId,
         string expectedNonce, DateTime nowUtc, CancellationToken token,
-        List<Dictionary<string, object>> cachedJwks = null)
+        List<Dictionary<string, object>> cachedJwks = null,
+        bool allowLoopbackHttpForTests = false)
     {
         if (String.IsNullOrWhiteSpace(idToken))
-            throw new InvalidOperationException("Token response missing id_token.");
+            throw new OidcValidationException(OidcFailureReason.MissingIdToken, "Token response missing id_token.");
         string[] parts = idToken.Split('.');
-        if (parts.Length != 3) throw new FormatException("Invalid JWT format.");
+        if (parts.Length != 3)
+            throw new OidcValidationException(OidcFailureReason.InvalidSignature, "Invalid JWT format.");
 
         var json = new JavaScriptSerializer { MaxJsonLength = 65536, RecursionLimit = 8 };
-        var header = json.Deserialize<Dictionary<string, object>>(Encoding.UTF8.GetString(DecodeBase64Url(parts[0])));
-        if (header == null || !header.ContainsKey("alg"))
-            throw new FormatException("ID token header missing alg.");
-        string alg = Convert.ToString(header["alg"]);
+        Dictionary<string, object> header;
+        try {
+            header = json.Deserialize<Dictionary<string, object>>(Encoding.UTF8.GetString(DecodeBase64Url(parts[0])));
+        } catch (OidcValidationException) { throw; }
+          catch (Exception) {
+            throw new OidcValidationException(OidcFailureReason.InvalidSignature, "Invalid JWT header.");
+        }
+        if (header == null || !header.ContainsKey("alg") || !(header["alg"] is string))
+            throw new OidcValidationException(OidcFailureReason.UnsupportedAlgorithm, "ID token header missing valid alg.");
+        string alg = (string)header["alg"];
         if (alg != "RS256")
-            throw new InvalidOperationException("Unsupported ID token signing algorithm: " + alg);
+            throw new OidcValidationException(OidcFailureReason.UnsupportedAlgorithm, "Unsupported ID token signing algorithm: " + alg);
 
-        string kid = header.ContainsKey("kid") ? Convert.ToString(header["kid"]) : "";
-        var keys = cachedJwks ?? await FetchJwksAsync(http, meta.JwksUri, token).ConfigureAwait(false);
+        string kid = header.ContainsKey("kid") && header["kid"] is string ? (string)header["kid"] : "";
+        var keys = cachedJwks ?? await FetchJwksAsync(http, meta.JwksUri, token, allowLoopbackHttpForTests).ConfigureAwait(false);
         var jwk = FindMatchingKey(keys, kid);
         if (jwk == null && cachedJwks != null) {
-            keys = await FetchJwksAsync(http, meta.JwksUri, token).ConfigureAwait(false);
+            keys = await FetchJwksAsync(http, meta.JwksUri, token, allowLoopbackHttpForTests).ConfigureAwait(false);
             jwk = FindMatchingKey(keys, kid);
         }
-        if (jwk == null) throw new InvalidOperationException("No matching RSA signing key found in JWKS.");
+        if (jwk == null)
+            throw new OidcValidationException(OidcFailureReason.MissingOrUnknownKey, "No matching RSA signing key found in JWKS.");
 
         byte[] signingInput = Encoding.ASCII.GetBytes(parts[0] + "." + parts[1]);
         byte[] sig = DecodeBase64Url(parts[2]);
         if (!VerifyRs256WithKey(signingInput, sig, jwk))
-            throw new InvalidOperationException("ID token signature verification failed.");
+            throw new OidcValidationException(OidcFailureReason.InvalidSignature, "ID token signature verification failed.");
 
-        var claims = json.Deserialize<Dictionary<string, object>>(Encoding.UTF8.GetString(DecodeBase64Url(parts[1])));
-        if (claims == null) throw new FormatException("ID token payload invalid.");
+        Dictionary<string, object> claims;
+        try {
+            claims = json.Deserialize<Dictionary<string, object>>(Encoding.UTF8.GetString(DecodeBase64Url(parts[1])));
+        } catch (Exception) {
+            throw new OidcValidationException(OidcFailureReason.InvalidClaimType, "ID token payload is not valid JSON.");
+        }
+        if (claims == null)
+            throw new OidcValidationException(OidcFailureReason.InvalidClaimType, "ID token payload invalid.");
 
-        string iss = claims.ContainsKey("iss") ? NormalizeIssuer(Convert.ToString(claims["iss"])) : "";
+        string iss = NormalizeIssuer(ReadStrictStringClaim(claims, "iss", true, OidcFailureReason.IssuerMismatch));
         if (iss != NormalizeIssuer(meta.Issuer))
-            throw new InvalidOperationException("ID token issuer mismatch.");
+            throw new OidcValidationException(OidcFailureReason.IssuerMismatch, "ID token issuer mismatch.");
 
         ValidateAudience(claims, expectedClientId);
 
-        string sub = claims.ContainsKey("sub") ? Convert.ToString(claims["sub"]) : "";
-        if (String.IsNullOrWhiteSpace(sub))
-            throw new InvalidOperationException("ID token missing required sub claim.");
+        ReadStrictStringClaim(claims, "sub", true, OidcFailureReason.MissingSubject);
 
         if (!String.IsNullOrEmpty(expectedNonce)) {
-            string nonce = claims.ContainsKey("nonce") ? Convert.ToString(claims["nonce"]) : "";
+            string nonce = ReadStrictStringClaim(claims, "nonce", true, OidcFailureReason.MissingOrMismatchedNonce);
             if (nonce != expectedNonce)
-                throw new InvalidOperationException("ID token nonce missing or mismatched.");
+                throw new OidcValidationException(OidcFailureReason.MissingOrMismatchedNonce, "ID token nonce mismatch.");
         }
 
         long nowUnix = (long)(nowUtc - UnixEpoch).TotalSeconds;
-        long exp = ReadUnixClaim(claims, "exp", true);
+        long exp = ReadStrictUnixClaim(claims, "exp", true, OidcFailureReason.TokenExpired);
         if (exp <= nowUnix - ClockSkewSeconds)
-            throw new InvalidOperationException("ID token is expired.");
+            throw new OidcValidationException(OidcFailureReason.TokenExpired, "ID token is expired.");
+
+        long iat = ReadStrictUnixClaim(claims, "iat", true, OidcFailureReason.MissingIat);
+        if (iat > nowUnix + ClockSkewSeconds)
+            throw new OidcValidationException(OidcFailureReason.TokenNotYetValid, "ID token issued-at time is in the future.");
 
         if (claims.ContainsKey("nbf")) {
-            long nbf = ReadUnixClaim(claims, "nbf", false);
+            long nbf = ReadStrictUnixClaim(claims, "nbf", false, OidcFailureReason.TokenNotYetValid);
             if (nbf > nowUnix + ClockSkewSeconds)
-                throw new InvalidOperationException("ID token is not yet valid (nbf).");
-        }
-        if (claims.ContainsKey("iat")) {
-            long iat = ReadUnixClaim(claims, "iat", false);
-            if (iat > nowUnix + ClockSkewSeconds)
-                throw new InvalidOperationException("ID token issued-at time is in the future.");
+                throw new OidcValidationException(OidcFailureReason.TokenNotYetValid, "ID token is not yet valid (nbf).");
         }
         return claims;
     }
@@ -314,10 +459,11 @@ internal static class OidcClient
     internal static async Task<OidcSession> ExchangeCodeAsync(HttpClient http, OidcMetadata meta,
         string clientId, string code, string redirectUri, string codeVerifier,
         string expectedNonce, DateTime nowUtc, CancellationToken token,
-        List<Dictionary<string, object>> cachedJwks = null)
+        List<Dictionary<string, object>> cachedJwks = null,
+        bool allowLoopbackHttpForTests = false)
     {
         if (String.IsNullOrWhiteSpace(code) || String.IsNullOrWhiteSpace(clientId))
-            throw new ArgumentException("Missing authorization code or client_id.");
+            throw new OidcValidationException(OidcFailureReason.MissingCode, "Missing authorization code or client_id.");
         var pairs = new List<KeyValuePair<string, string>> {
             new KeyValuePair<string, string>("grant_type", "authorization_code"),
             new KeyValuePair<string, string>("client_id", clientId),
@@ -327,18 +473,19 @@ internal static class OidcClient
         };
         using (var form = new FormUrlEncodedContent(pairs))
         using (var res = await http.PostAsync(meta.TokenEndpoint, form, token).ConfigureAwait(false)) {
-            res.EnsureSuccessStatusCode();
+            if (!res.IsSuccessStatusCode)
+                throw new OidcValidationException(OidcFailureReason.NetworkFailure, "Token endpoint returned HTTP " + (int)res.StatusCode + ".");
             string body = await res.Content.ReadAsStringAsync().ConfigureAwait(false);
             var json = new JavaScriptSerializer { MaxJsonLength = 131072, RecursionLimit = 8 };
             var doc = json.Deserialize<Dictionary<string, object>>(body);
-            if (doc == null || !doc.ContainsKey("access_token"))
-                throw new FormatException("Token response missing access_token.");
+            if (doc == null || !doc.ContainsKey("access_token") || !(doc["access_token"] is string))
+                throw new OidcValidationException(OidcFailureReason.UnexpectedError, "Token response missing access_token.");
 
-            string idToken = doc.ContainsKey("id_token") ? Convert.ToString(doc["id_token"]) : null;
-            var claims = await ValidateIdTokenAsync(http, meta, idToken, clientId, expectedNonce, nowUtc, token, cachedJwks)
+            string idToken = doc.ContainsKey("id_token") && doc["id_token"] is string ? (string)doc["id_token"] : null;
+            var claims = await ValidateIdTokenAsync(http, meta, idToken, clientId, expectedNonce, nowUtc, token, cachedJwks, allowLoopbackHttpForTests)
                 .ConfigureAwait(false);
 
-            long idExpUnix = ReadUnixClaim(claims, "exp", true);
+            long idExpUnix = ReadStrictUnixClaim(claims, "exp", true, OidcFailureReason.TokenExpired);
             DateTime tokenExp = UnixEpoch.AddSeconds(idExpUnix);
             DateTime sessionExp = tokenExp;
             if (doc.ContainsKey("expires_in")) {
@@ -352,14 +499,26 @@ internal static class OidcClient
             return new OidcSession {
                 Issuer = meta.Issuer,
                 ClientId = clientId,
-                Subject = Convert.ToString(claims["sub"]),
-                DisplayName = claims.ContainsKey("name") ? Convert.ToString(claims["name"]) : null,
-                Email = claims.ContainsKey("email") ? Convert.ToString(claims["email"]) : null,
-                AccessToken = Convert.ToString(doc["access_token"]),
+                Subject = ReadStrictStringClaim(claims, "sub", true, OidcFailureReason.MissingSubject),
+                DisplayName = ReadStrictStringClaim(claims, "name", false, OidcFailureReason.InvalidClaimType),
+                Email = ReadStrictStringClaim(claims, "email", false, OidcFailureReason.InvalidClaimType),
+                AccessToken = (string)doc["access_token"],
                 IdToken = idToken,
                 ExpiresAtUtc = sessionExp.ToString("o")
             };
         }
+    }
+
+    internal static AuthState ResolveRestoredState(OidcSession sess, string configuredIssuer, string configuredClientId, DateTime nowUtc)
+    {
+        if (sess == null) return AuthState.SignedOut;
+        if (!String.IsNullOrEmpty(configuredIssuer) &&
+            NormalizeIssuer(sess.Issuer) != NormalizeIssuer(configuredIssuer)) return AuthState.SignedOut;
+        if (!String.IsNullOrEmpty(configuredClientId) &&
+            sess.ClientId != configuredClientId) return AuthState.SignedOut;
+        if (sess.IsExpired(nowUtc)) return AuthState.Expired;
+        if (String.IsNullOrWhiteSpace(sess.Subject)) return AuthState.SignedOut;
+        return AuthState.Authenticated;
     }
 
     internal static string RedactSecrets(string message)
