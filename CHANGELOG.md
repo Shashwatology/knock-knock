@@ -2,10 +2,12 @@
 
 ## v0.7.0-preview.1
 
+- Add dedicated `SupportReview` permission review modal with Quick Assist registry availability detection, role/screen/input/audio separation, and Cancel default.
+- Add optional OpenID Connect + OAuth 2.0 Authorization Code (PKCE `S256`) public client with loopback `HttpListener`, DPAPI session cache (`oidc-session.dpapi`), expiry enforcement, and secret redaction.
 - Add optional local operator profile in **Security & Profile** using Windows DPAPI (`DataProtectionScope.CurrentUser`) and PBKDF2 (100,000 iterations, random salt, constant-time verification).
 - Add a 15-second duplicate Quick Assist launch guard and clearer screen-sharing, keyboard/mouse control, and disconnect guidance.
 - Fix GDI+ `Font` disposal in `Support` and `LocalHelp`, `CancellationTokenSource` disposal race in `CancelRequest`, and COM `SAPI.SpVoice` release on exit.
-- Expand `--self-test` coverage to 14 checks (including DPAPI/PBKDF2 profile store and duplicate launch guard).
+- Expand `--self-test` coverage to 16 checks (including DPAPI/PBKDF2 profile store, duplicate launch guard, OIDC PKCE/redaction, and permission review dialog).
 
 ## v0.6.0-preview.1
 
