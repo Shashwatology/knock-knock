@@ -6,12 +6,17 @@ using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
-[assembly: AssemblyVersion("0.6.0.0")]
+[assembly: AssemblyVersion("0.7.0.0")]
 [assembly: AssemblyProduct("Knock Knock")]
 [assembly: AssemblyDescription("Attended support companion for Microsoft Quick Assist")]
 
 internal sealed class Support : Form
 {
+    readonly Font baseFont = new Font("Segoe UI", 10);
+    readonly Font headingFont = new Font("Segoe UI", 16, FontStyle.Bold);
+    readonly ProfileStore profiles = new ProfileStore(ProfileStore.DefaultPath());
+    string signedInUser;
+    DateTime? lastLaunchUtc;
     internal static readonly int[] Minutes = { 10, 15, 30, 60, 120, 360, 720, 1440, 1500, 2880, 0 };
     readonly ComboBox role = Choices("Your role", "Get help", "Give help");
     readonly ComboBox duration = Choices("Reminder duration",
@@ -97,8 +102,13 @@ internal sealed class Support : Form
     void Instructions()
     {
         steps.Text = role.SelectedIndex == 0
-            ? "Get a code from a helper you trust. Enter it only in Quick Assist. Check the helper before allowing screen sharing. Keyboard and mouse control require separate approval."
-            : "In Quick Assist, choose Help someone and sign in. Give the code directly to the owner. Wait for approval. Request control only if needed.";
+            ? "1) Get a code from a helper you trust and enter it only in Quick Assist.\r\n2) Screen sharing and keyboard/mouse control require separate approvals.\r\n3) Audio/Mic: Knock Knock never captures mic or camera. Click Leave in Quick Assist to disconnect."
+            : "1) In Quick Assist, choose Help someone and sign in.\r\n2) Share the code directly with the owner and wait for explicit screen-sharing approval.\r\n3) Request keyboard/mouse control only if needed. Either person can end the session anytime.";
+    }
+
+    internal static bool IsDuplicateLaunchWindow(DateTime? lastUtc, DateTime nowUtc)
+    {
+        return lastUtc.HasValue && (nowUtc - lastUtc.Value).TotalSeconds < 15;
     }
 
     void UpdateNetwork()
@@ -119,9 +129,15 @@ internal sealed class Support : Form
 
     bool ConfirmLaunch()
     {
+        if (IsDuplicateLaunchWindow(lastLaunchUtc, DateTime.UtcNow)) {
+            if (MessageBox.Show(this,
+                "A Quick Assist launch was already requested within the last 15 seconds. Check your taskbar before opening another.\n\nRequest another launch anyway?",
+                "Duplicate launch check", MessageBoxButtons.YesNo, MessageBoxIcon.Warning,
+                MessageBoxDefaultButton.Button2) != DialogResult.Yes) return false;
+        }
         string action = role.SelectedIndex == 0
-            ? "Get help only from someone you trust. Check the helper in Quick Assist. You can decline control even after sharing your screen."
-            : "Give help only when invited. The other person decides whether to share and whether to grant control.";
+            ? "Get help only from someone you trust. Check the helper in Quick Assist. Screen sharing and keyboard/mouse control are separate approvals—you can decline control or click Leave anytime."
+            : "Give help only when invited. The other person decides whether to share their screen and whether to grant keyboard/mouse control.";
         return MessageBox.Show(this, action +
             "\n\nKnock Knock will close your local AI window and discard its text. Close other sensitive windows yourself." +
             "\n\nOpen Quick Assist once? This does not approve screen sharing.",
@@ -156,8 +172,10 @@ internal sealed class Support : Form
                 }
             }
             questions = null;
-            notice.Text = open()
-                ? "Launch requested. Check Quick Assist for the actual connection and approval status. Choose Leave there to end sharing."
+            bool launched = open();
+            if (launched) lastLaunchUtc = DateTime.UtcNow;
+            notice.Text = launched
+                ? "Launch requested. Check Quick Assist for actual approval and connection status. Click Leave in Quick Assist to disconnect (closing Knock Knock does not end it)."
                 : "Launch failed. Press Ctrl + Windows + Q to open Quick Assist directly, or install it from Microsoft Store. Local AI remains paused until you resume it.";
         } finally {
             reviewing = false;
@@ -278,10 +296,10 @@ internal sealed class Support : Form
         return panel;
     }
 
-    static Label Heading(string title)
+    Label Heading(string title)
     {
         var line = TextLine(title, 50);
-        line.Font = new Font("Segoe UI", 16, FontStyle.Bold);
+        line.Font = headingFont;
         return line;
     }
 
@@ -298,7 +316,7 @@ internal sealed class Support : Form
     internal Support()
     {
         Text = "Knock Knock  |  Windows preview";
-        Font = new Font("Segoe UI", 10);
+        Font = baseFont;
         AutoScaleMode = AutoScaleMode.Font;
         MinimumSize = new Size(560, 530);
         ClientSize = new Size(730, 720);
@@ -329,7 +347,9 @@ internal sealed class Support : Form
         library.Controls.Add(answers);
         var support = new TabPage("Get or give help");
         var tools = new TabPage("Audio & AI");
-        sections.TabPages.AddRange(new [] { support, library, tools });
+        var security = new TabPage("Security & Profile");
+        sections.AccessibleName = "Main sections";
+        sections.TabPages.AddRange(new [] { support, library, tools, security });
         sections.SelectedIndex = 0;
         shell.Controls.Add(header,0,0);
         shell.Controls.Add(sections,0,1);
@@ -395,6 +415,72 @@ internal sealed class Support : Form
             mic, Heading("Optional local AI"),
             TextLine("Already using Ollama with gemma3:1b? Ask a question and choose whether to hear the answer. For built-in explanations, use Quick Answers.", 88),
             help
+        });
+        var secPage = Page(security);
+        var profileStatus = TextLine("", 44);
+        var userBox = new TextBox { Width = 240, MaxLength = 64, AccessibleName = "Operator username" };
+        var passBox = new TextBox { Width = 240, MaxLength = 256, UseSystemPasswordChar = true, AccessibleName = "Local passphrase" };
+        var signInBtn = ActionButton("Sign in / Register");
+        var signOutBtn = ActionButton("Sign out");
+        var deleteProfileBtn = ActionButton("Delete local profile");
+        signOutBtn.BackColor = Color.White;
+        deleteProfileBtn.BackColor = Color.White;
+        Action refreshProfile = delegate {
+            string saved = profiles.RegisteredUsername();
+            if (!String.IsNullOrEmpty(signedInUser)) {
+                profileStatus.Text = "Signed in locally as: " + signedInUser + " (does not authorize remote access).";
+                signOutBtn.Enabled = true;
+            } else if (!String.IsNullOrEmpty(saved)) {
+                profileStatus.Text = "Local profile locked (" + saved + "). Enter passphrase to sign in.";
+                if (String.IsNullOrEmpty(userBox.Text)) userBox.Text = saved;
+                signOutBtn.Enabled = false;
+            } else {
+                profileStatus.Text = "No local operator profile saved. Registration is optional.";
+                signOutBtn.Enabled = false;
+            }
+            deleteProfileBtn.Enabled = profiles.Exists();
+        };
+        signInBtn.Click += delegate {
+            string u = userBox.Text.Trim();
+            string p = passBox.Text;
+            passBox.Clear();
+            if (profiles.Exists()) {
+                if (profiles.Verify(u, p)) {
+                    signedInUser = profiles.RegisteredUsername();
+                    refreshProfile();
+                } else {
+                    profileStatus.Text = "Invalid username or passphrase for local profile.";
+                }
+            } else {
+                if (profiles.Register(u, p)) {
+                    signedInUser = u;
+                    refreshProfile();
+                } else {
+                    profileStatus.Text = "Enter a username (1-64 chars) and passphrase (at least 8 chars).";
+                }
+            }
+        };
+        signOutBtn.Click += delegate {
+            signedInUser = null;
+            passBox.Clear();
+            refreshProfile();
+        };
+        deleteProfileBtn.Click += delegate {
+            if (MessageBox.Show(this, "Delete the local DPAPI-encrypted operator profile from this Windows user account?",
+                "Delete local profile", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+            profiles.Delete();
+            signedInUser = null;
+            passBox.Clear();
+            refreshProfile();
+        };
+        refreshProfile();
+        secPage.Controls.AddRange(new Control[] {
+            Heading("Local operator profile"),
+            TextLine("Protected locally with Windows DPAPI + PBKDF2 (100,000 iterations). Never enter your Windows account password. Signing in does NOT grant remote access.", 76),
+            profileStatus,
+            new Label { Text = "Username", AutoSize = true }, userBox,
+            new Label { Text = "Passphrase (8+ characters)", AutoSize = true }, passBox,
+            signInBtn, signOutBtn, deleteProfileBtn
         });
         panel.Controls.AddRange(new Control[] {
             Heading("Attended support"), network, role, steps, launch,
@@ -471,6 +557,8 @@ internal sealed class Support : Form
             if (tray.ContextMenuStrip != null) tray.ContextMenuStrip.Dispose();
             tray.Dispose();
             if (trayIcon != null) trayIcon.Dispose();
+            headingFont.Dispose();
+            baseFont.Dispose();
         }
         base.Dispose(disposing);
     }
@@ -530,6 +618,10 @@ internal sealed class Support : Form
                 if (!window.reminderDue || afterExpiry.HasValue || window.timer.Enabled ||
                     !window.clock.Text.Contains("Due (expired)") || window.tray.Visible) return 12;
                 window.ResetReminder();
+                if (!ProfileStore.Check()) return 13;
+                var launchTime = DateTime.UtcNow;
+                if (!IsDuplicateLaunchWindow(launchTime, launchTime.AddSeconds(5)) ||
+                    IsDuplicateLaunchWindow(launchTime, launchTime.AddSeconds(20))) return 14;
                 return 0;
             }
             Application.Run(window);
