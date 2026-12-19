@@ -27,6 +27,19 @@
 ## Open Issue
 - **Issue #13** (open release blocker): Independent attended access and enforced session expiry are unverified. Keep open until physical two-device acceptance evidence exists.
 
+## Open-Source License Options (Maintainer Decision Pending)
+No `LICENSE` file has been selected yet (`CONTRIBUTING.md`). Options to consider:
+- **MIT**: Simple permissive license; maximizes adoption and commercial reuse with minimal obligations.
+- **Apache-2.0**: Permissive with explicit patent grant and notice preservation; well suited for security/remote-access tools.
+- **GPL-3.0**: Strong copyleft requiring derivative works to remain open source under GPL-3.0.
+
+## Sprint 08 Enhancements (`feat/local-diagnostics`)
+1. Left-side navigation rail (`Home`, `Receive Assistance`, `Provide Assistance`, `Quick Answers`, `Account`, `Diagnostics`, `Settings`, `About`) retaining `#FFCF00` / `#161616` / `#FAF9F6`.
+2. Plain-language **Account** experience with collapsible **Advanced provider settings** (hiding HTTPS Issuer / Client ID / PKCE details by default for ordinary users).
+3. New `windows/LocalDiagnostics.cs` and **Diagnostics** page (`Run Diagnostics`, `Copy Sanitized Report`, `Export Report`) excluding passwords, tokens, emails, and IP addresses.
+4. DPI-safe wrapped labels (`AutoSize` + dynamic `MaximumSize`) replacing rigid clipped heights across main pages.
+5. Fixed stale `"30-case authentication test suite"` text in `.github/workflows/windows.yml` to `"36-case"`, added `CODE_OF_CONDUCT.md`, and documented Google Desktop OAuth `client_secret` vs Entra ID public client PKCE details in `docs/oidc-providers.md`.
+
 ## Known Defects Addressed on `fix/new-machine-compatibility`
 1. `.gitignore` previously lacked `dist/`, `*.exe`, `auth-report*.json`, `SHA256SUMS.txt`, `*.dpapi`, `oidc-provider.json`, and temp/backup artifacts.
 2. `KnockKnock.exe --self-test --test-report <path with spaces>` silently dropped malformed/unquoted args and exited `0` without writing a report; now exits `18`.

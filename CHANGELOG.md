@@ -1,5 +1,14 @@
 # Release notes
 
+## Unreleased (Sprint 08 — `feat/local-diagnostics`)
+
+- Add left-side navigation rail (`Home`, `Receive Assistance`, `Provide Assistance`, `Quick Answers`, `Account`, `Diagnostics`, `Settings`, `About`) preserving `#FFCF00` / `#161616` / `#FAF9F6` branding.
+- Simplify **Account** UX with plain-language status and collapsible **Advanced provider settings** (HTTPS Issuer, public Client ID, `Apply provider`).
+- Add user-initiated **Diagnostics** page (`windows/LocalDiagnostics.cs`) with `Run Diagnostics`, `Copy Sanitized Report`, and `Export Report` (zero passwords, tokens, emails, or IP addresses; never auto-uploaded).
+- Replace fixed-height wrapped labels with dynamic `AutoSize`/`MaximumSize` layout for DPI scaling consistency; add `AutoScaleMode.Font` to `SupportReview` and `LocalHelp`.
+- Harden `--test-report` CLI validation (returns exit code `18` for malformed/unquoted paths), atomic `ProfileStore.Save()`, runtime window/taskbar icon, `.gitignore` exclusions, and self-test exit codes `19`–`20`.
+- Add `CODE_OF_CONDUCT.md`, continuity docs (`AGENTS.md`, `PROJECT_STATUS.md`, `ARCHITECTURE.md`, `DEVELOPMENT_SETUP.md`, `NEW_MACHINE_SETUP.md`, `ROADMAP.md`), fix stale `"30-case"` workflow release note string, and document Entra ID / Google OAuth Desktop PKCE nuances.
+
 ## v0.8.0-preview.1
 
 - Enforce full OIDC ID token validation in `OidcClient`: HTTPS `jwks_uri` discovery, strict `RS256` algorithm restriction, `RSACryptoServiceProvider` signature verification, JWKS key rotation refresh, `iss`, `aud`/`azp`, mandatory `sub` (removed `authenticated-user` fallback), mandatory `nonce`, mandatory numeric `iat`, `exp`/`nbf` clock-skew bounds, and single-use callback state validation.
