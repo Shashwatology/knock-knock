@@ -45,7 +45,7 @@ internal sealed class ModelChecks : HttpMessageHandler
             if (handler.calls != 2) return false;
             handler.body = "{\"models\":[{\"name\":\"gemma3:1b\"}]}";
             if (!LocalModel.CheckAvailability(client, CancellationToken.None).GetAwaiter().GetResult().Contains("Model ready")) return false;
-            handler.body = "{\"models\":[{\"name\":\"llama3:8b\"}]}";
+            handler.body = "{\"models\":[{\"name\":\"gemma3:1b-other\"}]}";
             if (!LocalModel.CheckAvailability(client, CancellationToken.None).GetAwaiter().GetResult().Contains("missing")) return false;
         }
         using (var panel = new LocalHelp()) { return panel.Visible == false; }
