@@ -1,4 +1,4 @@
-# Windows attended support · Preview 5
+# Windows attended support · Preview 6
 
 Knock Knock opens Microsoft Quick Assist and runs a separate local reminder. **A person at the receiving laptop must approve sharing.** No unattended access, enforced time limit, automatic reconnection or microphone is included.
 
@@ -11,6 +11,8 @@ Before requesting launch, Knock Knock closes its local AI window, cancels the cl
 You can skip the terminal and model setup. In **Quick Answers**, press Ctrl+F and try `stack`, `स्टैक`, `binary search` or `DNS`. Pick a subject or use All. Select a topic to see the written explanation and example in English. This is keyword search across 18 built-in entries. No remote queries, account, model or API key are needed. No match ever triggers AI.
 
 **Get or give help** contains Quick Assist, launch failure recovery (`Ctrl + Windows + Q`), an optional local reminder (10m, 15m, 30m, 1h, 2h, 6h, 12h, 24h, 25h, 48h, or custom minutes) with start/end/timezone status and pause/resume controls, and an opt-in **Minimize to system tray** toggle. **Audio & AI** contains a local Windows sound test, a mic privacy shortcut and the optional local model. Test sound depends on the Windows sound scheme and volume. It does not test a remote connection or use the microphone. Camera controls are absent.
+
+Pause mutes the alert and freezes the displayed countdown. The deadline still applies. If it passes while paused, the status changes to Due without a popup. The tray icon is off by default. Enable it to minimize to the tray, double-click to restore, or choose Exit. Exit asks before cancelling an active reminder. Copy answer writes to the system clipboard, which may have history or sync enabled. Clear does not erase clipboard history.
 
 ## Before the call
 
