@@ -1,6 +1,8 @@
-# Windows attended support · Preview 7
+# Windows attended support · Preview 8
 
 Knock Knock opens Microsoft Quick Assist and runs a separate local reminder. **A person at the receiving laptop must approve sharing.** No unattended access, enforced time limit, automatic reconnection or microphone is included.
+
+Documentation: [OIDC provider setup](../docs/oidc-providers.md) · [Security & auth architecture](../docs/security-auth.md) · [Two-device test guide](../docs/two-device-test-guide.md) · [Test results template](../docs/test-results-template.md) · [Troubleshooting](../docs/troubleshooting.md)
 
 ## First launch
 

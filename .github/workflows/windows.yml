@@ -26,9 +26,9 @@ jobs:
           $compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
           & $compiler /nologo /codepage:65001 /target:winexe /platform:anycpu /optimize+ /out:KnockKnock.exe /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Net.Http.dll /reference:System.Web.Extensions.dll /reference:System.Security.dll /reference:Microsoft.CSharp.dll windows\KnockKnock.cs windows\LocalHelp.cs windows\ModelChecks.cs windows\Answers.cs windows\ProfileStore.cs windows\OidcClient.cs windows\SupportReview.cs windows\AuthTests.cs /resource:assets\knock-knock.png,brand.png
           if ($LASTEXITCODE -ne 0) { throw 'Compilation failed' }
-          $test = Start-Process -FilePath .\KnockKnock.exe -ArgumentList '--self-test' -PassThru
+          $test = Start-Process -FilePath .\KnockKnock.exe -ArgumentList '--self-test','--test-report','auth-report.json' -PassThru
           if (!$test.WaitForExit(30000)) { throw 'Windows self-test timed out' }
-          $checks = @{ 1='durations'; 2='timer'; 3='support roles'; 4='local model'; 5='library'; 6='search shortcut'; 7='initial tab'; 8='support confirmation and privacy'; 9='custom duration'; 10='reminder summary and timezone'; 11='pause and resume reminder'; 12='paused expiry and tray defaults'; 13='DPAPI and PBKDF2 local profile store'; 14='duplicate launch window guard'; 15='30-case OIDC RS256 and session suite'; 16='support permission review dialog' }
+          $checks = @{ 1='durations'; 2='timer'; 3='support roles'; 4='local model'; 5='library'; 6='search shortcut'; 7='initial tab'; 8='support confirmation and privacy'; 9='custom duration'; 10='reminder summary and timezone'; 11='pause and resume reminder'; 12='paused expiry and tray defaults'; 13='DPAPI and PBKDF2 local profile store'; 14='duplicate launch window guard'; 15='34-case OIDC RS256 and lifecycle suite'; 16='support permission review dialog'; 17='OIDC UI state recovery and cancel' }
           if ($test.ExitCode -ne 0) {
             throw "Windows self-test failed: $($test.ExitCode) $($checks[$test.ExitCode])"
           }
@@ -41,6 +41,7 @@ jobs:
           path: |
             KnockKnock.exe
             SHA256SUMS.txt
+            auth-report.json
           if-no-files-found: error
 
   preview:

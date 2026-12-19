@@ -2,10 +2,11 @@
 
 ## v0.8.0-preview.1
 
-- Enforce full OIDC ID token validation in `OidcClient`: HTTPS `jwks_uri` discovery, strict `RS256` algorithm restriction, `RSACryptoServiceProvider` signature verification, JWKS key rotation refresh, `iss`, `aud`/`azp`, mandatory `sub` (removed `authenticated-user` fallback), mandatory `nonce`, `exp`/`nbf`/`iat` clock-skew bounds, and single-use callback state validation.
-- Add 30-case `AuthTests` suite using in-memory 2048-bit RSA keys and synthetic tokens.
+- Enforce full OIDC ID token validation in `OidcClient`: HTTPS `jwks_uri` discovery, strict `RS256` algorithm restriction, `RSACryptoServiceProvider` signature verification, JWKS key rotation refresh, `iss`, `aud`/`azp`, mandatory `sub` (removed `authenticated-user` fallback), mandatory `nonce`, mandatory numeric `iat`, `exp`/`nbf` clock-skew bounds, and single-use callback state validation.
+- Implement explicit `AuthState` lifecycle (`SignedOut` through `SigningOut`), linked `HttpListener` browser callback timeout/cancellation (`WaitForCallbackAsync`), account switching, provider-mismatch invalidation, and UI state recovery.
+- Add 34-case `AuthTests` suite with typed `OidcValidationException` assertions, machine-readable JSON reporting (`--test-report`), and a real loopback `HttpListener` OIDC IdP integration test (`AUTH-30`).
 - Rename attended support roles to **Receive Assistance** and **Provide Assistance** with explicit honest session state labels.
-- Add [remote SDK comparison](docs/remote-sdk-comparison.md) and [physical two-laptop acceptance matrix](docs/physical-acceptance-matrix.md).
+- Add [OIDC providers guide](docs/oidc-providers.md), [two-device test guide](docs/two-device-test-guide.md), [test results template](docs/test-results-template.md), [troubleshooting guide](docs/troubleshooting.md), [remote SDK comparison](docs/remote-sdk-comparison.md), and [physical two-laptop acceptance matrix](docs/physical-acceptance-matrix.md).
 
 ## v0.7.0-preview.1
 
