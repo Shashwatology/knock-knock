@@ -103,7 +103,22 @@ internal sealed class ProfileStore
         byte[] plain = Encoding.UTF8.GetBytes(json.Serialize(rec));
         byte[] cipher = ProtectedData.Protect(plain, null, DataProtectionScope.CurrentUser);
         Array.Clear(plain, 0, plain.Length);
-        File.WriteAllBytes(filePath, cipher);
+        string tmp = filePath + ".tmp." + Guid.NewGuid().ToString("N");
+        try {
+            using (var fs = new FileStream(tmp, FileMode.CreateNew, FileAccess.Write, FileShare.None)) {
+                fs.Write(cipher, 0, cipher.Length);
+                fs.Flush(true);
+            }
+            if (File.Exists(filePath)) {
+                string backup = filePath + ".bak." + Guid.NewGuid().ToString("N");
+                File.Replace(tmp, filePath, backup, true);
+                if (File.Exists(backup)) File.Delete(backup);
+            } else {
+                File.Move(tmp, filePath);
+            }
+        } finally {
+            if (File.Exists(tmp)) File.Delete(tmp);
+        }
     }
 
     Record Load()
@@ -135,6 +150,8 @@ internal sealed class ProfileStore
             if (store.Verify("Ravi", "CorrectHorseBattery1")) return false;
             string raw = Convert.ToBase64String(File.ReadAllBytes(temp));
             if (raw.Contains("CorrectHorseBattery1")) return false;
+            string[] leftover = Directory.GetFiles(Path.GetDirectoryName(temp), Path.GetFileName(temp) + ".tmp.*");
+            if (leftover.Length != 0) return false;
             File.WriteAllBytes(temp, new byte[] { 1, 2, 3, 4 });
             if (store.RegisteredUsername() != null || store.Verify("Asha", "CorrectHorseBattery1")) return false;
             store.Delete();

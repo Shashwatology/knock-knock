@@ -11,6 +11,7 @@ internal sealed class SupportReview : Form
     {
         Text = "Review support request";
         Font = baseFont;
+        AutoScaleMode = AutoScaleMode.Font;
         BackColor = Color.FromArgb(250, 249, 246);
         ForeColor = Color.FromArgb(22, 22, 22);
         FormBorderStyle = FormBorderStyle.FixedDialog;

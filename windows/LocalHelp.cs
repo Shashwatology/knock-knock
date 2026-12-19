@@ -98,6 +98,7 @@ internal sealed class LocalHelp : Form
     {
         Text = "Knock Knock | Local questions";
         Font = baseFont;
+        AutoScaleMode = AutoScaleMode.Font;
         BackColor = Color.FromArgb(250,249,246);
         MinimumSize = new Size(480, 510);
         ClientSize = new Size(640, 590);
