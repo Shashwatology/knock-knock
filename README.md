@@ -15,7 +15,7 @@
 
 [![Windows companion](https://github.com/Shashwatology/knock-knock/actions/workflows/windows.yml/badge.svg)](https://github.com/Shashwatology/knock-knock/actions/workflows/windows.yml)
 
-**Get or give help opens first.** Choose your role and select **Review and open**. Every launch requires a fresh decision. No is the default. On confirmation, this instance closes local questions and pauses reopening them before asking Windows to launch Microsoft Quick Assist.
+**Home opens first** with quick actions for **Receive Assistance**, **Provide Assistance**, **Quick Answers (`Ctrl+F`)**, **Account**, **Diagnostics**, **Settings**, and **About**. Every Quick Assist launch requires a fresh confirmation (Cancel is the default). On confirmation, this instance closes local questions and pauses reopening them before asking Windows to launch Microsoft Quick Assist.
 
 **Sharing is a separate decision.** The person receiving help approves screen sharing and input control in Quick Assist. Choose **Leave in Quick Assist** to disconnect. Knock Knock cannot detect the session or terminate it. Check sharing has ended before selecting **Resume local AI**. The pause applies only to this running instance.
 

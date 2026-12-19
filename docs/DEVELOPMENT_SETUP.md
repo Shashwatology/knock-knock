@@ -46,6 +46,8 @@ if ($p.ExitCode -ne 0) { throw "Self-test failed with exit code $($p.ExitCode)" 
 | 16 | `SupportReview` permission dialog |
 | 17 | OIDC UI state recovery & active expiration |
 | 18 | Invalid `--test-report` CLI arguments |
+| 19 | Sanitized local diagnostics report and secret/email redaction |
+| 20 | Navigation rail, Quick Answers shortcut, and collapsible advanced provider settings |
 
 ### Python & Node Simulation Tests
 ```powershell

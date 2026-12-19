@@ -1,6 +1,7 @@
 using System;
 using System.Diagnostics;
 using System.Drawing;
+using System.IO;
 using System.Net.NetworkInformation;
 using System.Reflection;
 using System.Runtime.InteropServices;
@@ -12,19 +13,35 @@ using System.Windows.Forms;
 
 internal sealed class Support : Form
 {
-    readonly Font baseFont = new Font("Segoe UI", 10);
-    readonly Font headingFont = new Font("Segoe UI", 16, FontStyle.Bold);
+    static readonly Color BrandYellow = Color.FromArgb(255, 207, 0);
+    static readonly Color BrandInk = Color.FromArgb(22, 22, 22);
+    static readonly Color BrandPaper = Color.FromArgb(250, 249, 246);
+    static readonly Color NavHover = Color.FromArgb(42, 42, 42);
+    static readonly Color MutedInk = Color.FromArgb(88, 88, 88);
+
+    readonly Font baseFont = new Font("Segoe UI", 9.75f);
+    readonly Font boldFont = new Font("Segoe UI", 9.75f, FontStyle.Bold);
+    readonly Font headingFont = new Font("Segoe UI", 15, FontStyle.Bold);
+    readonly Font subHeadingFont = new Font("Segoe UI", 11.5f, FontStyle.Bold);
+    readonly Font smallFont = new Font("Segoe UI", 8.75f);
+    readonly Font monoFont = new Font("Consolas", 9.25f);
+
     readonly ProfileStore profiles = new ProfileStore(ProfileStore.DefaultPath());
     string signedInUser;
     DateTime? lastLaunchUtc;
     bool signingInOidc;
     AuthState authState = AuthState.Initializing;
+    string lastErrorCategory = "None";
+    string selfTestStatus = "Not run in this GUI session";
     System.Threading.CancellationTokenSource oidcLoginCts;
-    Button testOidcSignInBtn, testOidcCancelBtn, testOidcSignOutBtn, testOidcApplyBtn;
+
+    Button testOidcSignInBtn, testOidcCancelBtn, testOidcSignOutBtn, testOidcApplyBtn, testAdvancedToggleBtn;
+    Panel testAdvancedPanel;
     TextBox testIssuerBox, testClientIdBox;
     Label testOidcStatus;
     Action<AuthState, string> testUpdateOidcUi;
     Action<DateTime> testCheckAuthExpiry;
+
     string oidcSessionPath = OidcClient.DefaultSessionPath();
     string oidcProviderPath = OidcClient.DefaultProviderPath();
     readonly Timer authTimer = new Timer { Interval = 1000 };
@@ -32,24 +49,50 @@ internal sealed class Support : Form
     string confirmedIssuer = "";
     string confirmedClientId = "";
     Microsoft.Win32.PowerModeChangedEventHandler powerHandler;
+
     internal static readonly int[] Minutes = { 10, 15, 30, 60, 120, 360, 720, 1440, 1500, 2880, 0 };
+
+    // Navigation pages: 0=Home, 1=Receive, 2=Provide, 3=Quick Answers, 4=Account, 5=Diagnostics, 6=Settings, 7=About
+    readonly Panel contentHost = new Panel { Dock = DockStyle.Fill, BackColor = Color.White };
+    readonly Control[] navPages = new Control[8];
+    readonly Button[] navButtons = new Button[8];
+    int activeNavIndex;
+
     readonly ComboBox role = Choices("Assistance role", "Receive Assistance (Get help)", "Provide Assistance (Give help)");
     readonly ComboBox duration = Choices("Reminder duration",
         "10 min", "15 min", "30 min", "1 hour", "2 hours", "6 hours",
         "12 hours", "24 hours", "25 hours", "48 hours", "Custom (minutes)");
     readonly NumericUpDown customMinutes = new NumericUpDown {
         AccessibleName = "Custom duration in minutes", Minimum = 1, Maximum = 10080, Value = 45,
-        Width = 110, Visible = false
+        Width = 120, Visible = false
     };
-    readonly Label steps = TextLine("", 78);
-    readonly Label qaStatus = TextLine("", 32);
-    readonly Label clock = TextLine("Reminder status: Inactive", 72);
-    readonly Label network = TextLine("", 32);
-    readonly Button start = ActionButton("Start reminder");
-    readonly Button pauseReminder = ActionButton("Pause reminder");
+
+    readonly Label steps = WrapLabel("", 500);
+    readonly Label qaStatus = WrapLabel("", 500);
+    readonly Label homeQaStatus = WrapLabel("", 500);
+    readonly Label homeNetStatus = WrapLabel("", 500);
+    readonly Label homeAcctStatus = WrapLabel("", 500);
+    readonly Label homeReminderStatus = WrapLabel("", 500);
+    readonly Label clock = WrapLabel("Reminder status: Inactive", 500);
+    readonly Label network = WrapLabel("", 500);
+    readonly Label notice = WrapLabel("Opening Quick Assist requires confirmation every time.", 500);
+    readonly Label provideNotice = WrapLabel("Opening Quick Assist requires confirmation every time.", 500);
+    readonly Label footer = new Label {
+        Text = "Quick Assist handles remote sharing  ·  No mic/camera capture in Knock Knock.",
+        Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft, UseMnemonic = false, ForeColor = MutedInk
+    };
+
+    readonly Button start = PrimaryButton("Start reminder");
+    readonly Button pauseReminder = SecondaryButton("Pause reminder");
+    readonly Button launch = PrimaryButton("Review and open Quick Assist");
+    readonly Button launchProvide = PrimaryButton("Review and open Quick Assist");
+    readonly Button help = PrimaryButton("Open local AI");
+    readonly Button finish = SecondaryButton("Resume local AI");
+    readonly Button finishProvide = SecondaryButton("Resume local AI");
     readonly CheckBox minimizeToTray = new CheckBox {
         Text = "Minimize to system tray", AutoSize = true, AccessibleName = "Minimize to system tray"
     };
+
     readonly Timer timer = new Timer { Interval = 1000 };
     readonly NotifyIcon tray = new NotifyIcon();
     Icon trayIcon;
@@ -58,25 +101,101 @@ internal sealed class Support : Form
     bool reminderPaused;
     bool reminderDue;
     bool trayNotified;
+    bool reviewing;
+    LocalHelp questions;
+    readonly Answers answers = new Answers();
+    TextBox diagnosticsBox;
 
     static ComboBox Choices(string name, params string[] items)
     {
-        var box = new ComboBox { AccessibleName = name, DropDownStyle = ComboBoxStyle.DropDownList, Width = 210 };
+        var box = new ComboBox { AccessibleName = name, DropDownStyle = ComboBoxStyle.DropDownList, Width = 240 };
         box.Items.AddRange(items);
         box.SelectedIndex = 0;
         return box;
     }
 
-    static Label TextLine(string text, int height)
+    static Label WrapLabel(string text, int maxWidth)
     {
-        return new Label { Text = text, Width = 486, Height = height,
-            TextAlign = ContentAlignment.MiddleLeft, UseMnemonic = false };
+        return new Label {
+            Text = text,
+            AutoSize = true,
+            MaximumSize = new Size(Math.Max(220, maxWidth), 0),
+            Margin = new Padding(0, 3, 0, 8),
+            UseMnemonic = false
+        };
     }
 
-    static Button ActionButton(string text)
+    static Button PrimaryButton(string text)
     {
-        return new Button { Text = text, Width = 235, Height = 44, FlatStyle = FlatStyle.Flat,
-            BackColor = Color.FromArgb(255,207,0), ForeColor = Color.Black };
+        var btn = new Button {
+            Text = text, AutoSize = true, MinimumSize = new Size(190, 38),
+            Padding = new Padding(12, 4, 12, 4), Margin = new Padding(0, 4, 8, 6),
+            FlatStyle = FlatStyle.Flat, BackColor = BrandYellow, ForeColor = BrandInk,
+            Cursor = Cursors.Hand
+        };
+        btn.FlatAppearance.BorderColor = Color.FromArgb(224, 180, 0);
+        return btn;
+    }
+
+    static Button SecondaryButton(string text)
+    {
+        var btn = new Button {
+            Text = text, AutoSize = true, MinimumSize = new Size(150, 36),
+            Padding = new Padding(10, 4, 10, 4), Margin = new Padding(0, 4, 8, 6),
+            FlatStyle = FlatStyle.Flat, BackColor = Color.White, ForeColor = BrandInk,
+            Cursor = Cursors.Hand
+        };
+        btn.FlatAppearance.BorderColor = Color.FromArgb(200, 200, 200);
+        return btn;
+    }
+
+    static FlowLayoutPanel CreatePage()
+    {
+        var panel = new FlowLayoutPanel {
+            Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown,
+            WrapContents = false, AutoScroll = true, Padding = new Padding(22, 18, 22, 18),
+            BackColor = Color.White, Visible = false
+        };
+        panel.Resize += delegate {
+            int maxW = Math.Max(240, panel.ClientSize.Width - 52);
+            foreach (Control child in panel.Controls) {
+                if (child is Label) child.MaximumSize = new Size(maxW, 0);
+                else if (child is Panel && child.Tag as string == "fullwidth") {
+                    child.MinimumSize = new Size(maxW, 0);
+                    child.Width = maxW;
+                }
+            }
+        };
+        return panel;
+    }
+
+    Label Heading(string title)
+    {
+        var line = WrapLabel(title, 520);
+        line.Font = headingFont;
+        line.ForeColor = BrandInk;
+        line.Margin = new Padding(0, 2, 0, 10);
+        return line;
+    }
+
+    Label SubHeading(string title)
+    {
+        var line = WrapLabel(title, 520);
+        line.Font = subHeadingFont;
+        line.ForeColor = BrandInk;
+        line.Margin = new Padding(0, 12, 0, 4);
+        return line;
+    }
+
+    static Panel CardPanel(Color bg, int width)
+    {
+        var p = new Panel {
+            BackColor = bg, Width = width, MinimumSize = new Size(width, 0),
+            AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            Padding = new Padding(14), Margin = new Padding(0, 4, 0, 10),
+            BorderStyle = BorderStyle.FixedSingle, Tag = "fullwidth"
+        };
+        return p;
     }
 
     internal static string Remaining(DateTime end, DateTime now)
@@ -130,18 +249,17 @@ internal sealed class Support : Form
     void UpdateNetwork()
     {
         try {
-            network.Text = NetworkInterface.GetIsNetworkAvailable()
+            bool active = NetworkInterface.GetIsNetworkAvailable();
+            string msg = active
                 ? "Network adapter active. Internet reachability unverified."
                 : "No active network adapter. Check Wi-Fi or Ethernet.";
-        } catch (NetworkInformationException) { network.Text = "Network status unavailable."; }
+            network.Text = msg;
+            homeNetStatus.Text = "Network: " + msg;
+        } catch (NetworkInformationException) {
+            network.Text = "Network status unavailable.";
+            homeNetStatus.Text = "Network: Status unavailable.";
+        }
     }
-
-    readonly Button launch = ActionButton("Review and open");
-    readonly Button help = ActionButton("Open local AI");
-    readonly Button finish = ActionButton("Resume local AI");
-    readonly Label notice = TextLine("Opening Quick Assist requires confirmation every time.", 62);
-    readonly Label footer = TextLine("No microphone or camera capture in Knock Knock.", 46);
-    bool reviewing;
 
     internal static bool IsQuickAssistAvailable()
     {
@@ -154,9 +272,57 @@ internal sealed class Support : Form
 
     void UpdateQuickAssistStatus()
     {
-        qaStatus.Text = IsQuickAssistAvailable()
+        bool ok = IsQuickAssistAvailable();
+        qaStatus.Text = ok
             ? "Quick Assist: Registered on this Windows PC (ms-quick-assist://)."
             : "Quick Assist: Not detected in registry. Install from Microsoft Store or press Ctrl + Windows + Q.";
+        homeQaStatus.Text = qaStatus.Text;
+    }
+
+    void NavigateTo(int index)
+    {
+        if (index < 0 || index >= navPages.Length) return;
+        activeNavIndex = index;
+        for (int i = 0; i < navPages.Length; i++) {
+            if (navPages[i] != null) navPages[i].Visible = (i == index);
+            if (navButtons[i] != null) {
+                bool active = (i == index);
+                navButtons[i].BackColor = active ? BrandYellow : BrandInk;
+                navButtons[i].ForeColor = active ? BrandInk : Color.FromArgb(238, 238, 234);
+                navButtons[i].Font = active ? boldFont : baseFont;
+            }
+        }
+        if (index == 1) { role.SelectedIndex = 0; Instructions(); }
+        else if (index == 2) { role.SelectedIndex = 1; Instructions(); }
+        else if (index == 3) { answers.SearchFocus(); }
+        else if (index == 5) { RefreshDiagnostics(); }
+        UpdateHomeSummary();
+    }
+
+    void UpdateHomeSummary()
+    {
+        homeReminderStatus.Text = deadline.HasValue
+            ? (reminderPaused ? "Reminder: Paused  ·  " : "Reminder: Active  ·  ") + Remaining(deadline.Value, DateTime.UtcNow)
+            : (reminderDue ? "Reminder: Due (expired)" : "Reminder: Inactive");
+        string acct = !String.IsNullOrEmpty(signedInUser) ? ("Local profile: " + signedInUser)
+            : (authState == AuthState.Authenticated && activeSession != null)
+                ? ("Provider account: " + (String.IsNullOrEmpty(activeSession.DisplayName) ? activeSession.Subject : activeSession.DisplayName))
+                : ("Account: " + authState);
+        homeAcctStatus.Text = acct + " (does not authorize remote access)";
+    }
+
+    void RefreshDiagnostics()
+    {
+        if (diagnosticsBox == null) return;
+        bool oidcConfigured = OidcClient.IsValidHttpsUrl(confirmedIssuer) && !String.IsNullOrWhiteSpace(confirmedClientId);
+        var snap = LocalDiagnostics.Collect(
+            IsQuickAssistAvailable(),
+            profiles.Exists(),
+            oidcConfigured,
+            authState,
+            lastErrorCategory,
+            selfTestStatus);
+        diagnosticsBox.Text = LocalDiagnostics.FormatTextReport(snap);
     }
 
     bool ConfirmLaunch()
@@ -176,36 +342,50 @@ internal sealed class Support : Form
           catch (InvalidOperationException) { return false; }
     }
 
+    void SetNoticeText(string msg)
+    {
+        notice.Text = msg;
+        provideNotice.Text = msg;
+    }
+
     void ReviewLaunch(Func<bool> confirm, Func<bool> open)
     {
         if (reviewing) return;
         reviewing = true;
         launch.Enabled = false;
-        notice.Text = "Awaiting local confirmation…";
+        launchProvide.Enabled = false;
+        SetNoticeText("Awaiting local confirmation…");
         try {
             if (!confirm()) {
-                notice.Text = "Cancelled. No external application was launched.";
+                SetNoticeText("Cancelled. No external application was launched.");
                 return;
             }
             help.Enabled = false;
             finish.Visible = true;
+            finishProvide.Visible = true;
             footer.Text = "Local AI paused in this window. To end sharing, choose Leave in Quick Assist.";
             if (questions != null && !questions.IsDisposed) {
                 questions.Close();
                 if (!questions.IsDisposed) {
-                    notice.Text = "Cancelled: could not close local questions. Quick Assist was not opened.";
+                    lastErrorCategory = "LocalAI:CloseBlocked";
+                    SetNoticeText("Cancelled: could not close local questions. Quick Assist was not opened.");
                     return;
                 }
             }
             questions = null;
             bool launched = open();
-            if (launched) lastLaunchUtc = DateTime.UtcNow;
-            notice.Text = launched
-                ? "External assistance application launched (session status unavailable). Check Quick Assist for approval and click Leave there to disconnect."
-                : "Launch failed. Press Ctrl + Windows + Q to open Quick Assist directly, or install it from Microsoft Store. Local AI remains paused until you resume it.";
+            if (launched) {
+                lastLaunchUtc = DateTime.UtcNow;
+                lastErrorCategory = "None";
+                SetNoticeText("External assistance application launched (session status unavailable). Check Quick Assist for approval and click Leave there to disconnect.");
+            } else {
+                lastErrorCategory = "QuickAssist:LaunchFailed";
+                SetNoticeText("Launch failed. Press Ctrl + Windows + Q to open Quick Assist directly, or install it from Microsoft Store. Local AI remains paused until you resume it.");
+            }
         } finally {
             reviewing = false;
             launch.Enabled = true;
+            launchProvide.Enabled = true;
         }
     }
 
@@ -214,14 +394,15 @@ internal sealed class Support : Form
         if (reviewing || help.Enabled || !confirm()) return;
         help.Enabled = true;
         finish.Visible = false;
-        notice.Text = "Local AI available. Knock Knock cannot verify Quick Assist session status.";
-        footer.Text = "No microphone or camera capture in Knock Knock.";
+        finishProvide.Visible = false;
+        SetNoticeText("Local AI available. Knock Knock cannot verify Quick Assist session status.");
+        footer.Text = "Quick Assist handles remote sharing  ·  No mic/camera capture in Knock Knock.";
     }
 
     bool CheckAuthUiRecovery()
     {
-        int prevTab = sections.SelectedIndex;
-        sections.SelectedIndex = 3;
+        int prevNav = activeNavIndex;
+        NavigateTo(4);
         Application.DoEvents();
         try {
             if (authState != AuthState.SignedOut || !testOidcSignInBtn.Enabled || testOidcCancelBtn.Enabled) return false;
@@ -240,7 +421,6 @@ internal sealed class Support : Form
             testUpdateOidcUi(AuthState.Cancelled, "Sign-in cancelled.");
             if (authState != AuthState.Cancelled || !testOidcSignInBtn.Enabled || testOidcCancelBtn.Enabled) return false;
 
-            // Logout during active login attempt cancels token and returns cleanly to SignedOut.
             using (var cts2 = new System.Threading.CancellationTokenSource()) {
                 oidcLoginCts = cts2;
                 signingInOidc = true;
@@ -251,7 +431,6 @@ internal sealed class Support : Form
                 oidcLoginCts = null;
             }
 
-            // Active session expiration while app stays open + non-destructive provider editing + confirmed mismatch invalidation.
             var liveSess = new OidcSession {
                 Issuer = "https://idp.example.test",
                 ClientId = "kk-client",
@@ -268,15 +447,14 @@ internal sealed class Support : Form
             testUpdateOidcUi(AuthState.Authenticated, "");
             if (authState != AuthState.Authenticated || !authTimer.Enabled) return false;
 
-            // Normal typing in issuerBox does not destroy valid cached session before Apply.
             testIssuerBox.Text = "https://typing-in-progress.example.test";
             if (authState != AuthState.Authenticated || OidcClient.LoadSession(oidcSessionPath) == null) return false;
 
-            // Confirming a different provider invalidates incompatible cached session.
+            if (!testAdvancedPanel.Visible) testAdvancedToggleBtn.PerformClick();
+            Application.DoEvents();
             testOidcApplyBtn.PerformClick();
             if (authState != AuthState.SignedOut || OidcClient.LoadSession(oidcSessionPath) != null) return false;
 
-            // Active expiration transitions Authenticated -> Expired and removes cache.
             OidcClient.SaveSession(oidcSessionPath, liveSess);
             activeSession = liveSess;
             testUpdateOidcUi(AuthState.Authenticated, "");
@@ -286,8 +464,30 @@ internal sealed class Support : Form
             testUpdateOidcUi(AuthState.SignedOut, "Signed out.");
             return authState == AuthState.SignedOut && testOidcSignInBtn.Enabled && !testOidcCancelBtn.Enabled;
         } finally {
-            sections.SelectedIndex = prevTab;
+            if (testAdvancedPanel.Visible) testAdvancedToggleBtn.PerformClick();
+            NavigateTo(prevNav);
         }
+    }
+
+    bool CheckNavigationAndAdvancedToggle()
+    {
+        NavigateTo(0);
+        if (activeNavIndex != 0 || !navPages[0].Visible) return false;
+        NavigateTo(2);
+        if (activeNavIndex != 2 || role.SelectedIndex != 1 || !steps.Text.Contains("Help someone")) return false;
+        NavigateTo(1);
+        if (activeNavIndex != 1 || role.SelectedIndex != 0) return false;
+        NavigateTo(4);
+        if (testAdvancedPanel == null || testAdvancedToggleBtn == null) return false;
+        bool initial = testAdvancedPanel.Visible;
+        testAdvancedToggleBtn.PerformClick();
+        if (testAdvancedPanel.Visible == initial) return false;
+        testAdvancedToggleBtn.PerformClick();
+        if (testAdvancedPanel.Visible != initial) return false;
+        NavigateTo(5);
+        if (diagnosticsBox == null || !diagnosticsBox.Text.Contains("Sanitized Local Diagnostics Report")) return false;
+        NavigateTo(0);
+        return true;
     }
 
     bool CheckHandoff()
@@ -332,6 +532,7 @@ internal sealed class Support : Form
         pauseReminder.Visible = false;
         pauseReminder.Text = "Pause reminder";
         clock.Text = FormatReminderSummary(null, null, DateTime.UtcNow, false, TimeZoneInfo.Local);
+        UpdateHomeSummary();
     }
 
     void Tick()
@@ -340,6 +541,7 @@ internal sealed class Support : Form
         var now = DateTime.UtcNow;
         if (now < deadline.Value) {
             if (!reminderPaused) clock.Text = FormatReminderSummary(startedUtc, deadline, now, false, TimeZoneInfo.Local);
+            UpdateHomeSummary();
             return;
         }
         bool muted = reminderPaused;
@@ -348,6 +550,7 @@ internal sealed class Support : Form
         ResetReminder();
         clock.Text = FormatReminderSummary(endedStart, endedDeadline, now, false, TimeZoneInfo.Local);
         reminderDue = true;
+        UpdateHomeSummary();
         if (muted) return;
         if (!Visible) RestoreFromTray();
         MessageBox.Show(this, "Time is up. Select Leave in Quick Assist to end sharing. This reminder cannot disconnect anyone.", Text, MessageBoxButtons.OK, MessageBoxIcon.Information);
@@ -366,46 +569,21 @@ internal sealed class Support : Form
             pauseReminder.Text = "Pause reminder";
         }
         clock.Text = FormatReminderSummary(startedUtc, deadline, now, reminderPaused, TimeZoneInfo.Local);
+        UpdateHomeSummary();
     }
 
-    static void OpenPrivacy(string uri)
+    static void OpenUri(string uri, string fallbackMessage)
     {
         try { Process.Start(new ProcessStartInfo(uri) { UseShellExecute = true }); }
         catch (System.ComponentModel.Win32Exception) {
-            MessageBox.Show("Open Windows Settings > Privacy and security to check permissions.");
+            MessageBox.Show(fallbackMessage, "Knock Knock", MessageBoxButtons.OK, MessageBoxIcon.Information);
         }
-    }
-
-    LocalHelp questions;
-
-    readonly TabControl sections = new TabControl { Dock = DockStyle.Fill, Padding = new Point(16,8) };
-    readonly Answers answers = new Answers();
-
-    static FlowLayoutPanel Page(TabPage tab)
-    {
-        var panel = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown,
-            WrapContents = false, AutoScroll = true, Padding = new Padding(18), BackColor = Color.White };
-        tab.Controls.Add(panel);
-        panel.Resize += delegate {
-            foreach (Control child in panel.Controls) {
-                if (child is Label) child.Width = Math.Max(270, panel.ClientSize.Width - 62);
-            }
-        };
-        return panel;
-    }
-
-    Label Heading(string title)
-    {
-        var line = TextLine(title, 50);
-        line.Font = headingFont;
-        return line;
     }
 
     protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
     {
         if (keyData == (Keys.Control | Keys.F)) {
-            sections.SelectedIndex = 1;
-            answers.SearchFocus();
+            NavigateTo(3);
             return true;
         }
         return base.ProcessCmdKey(ref msg, keyData);
@@ -415,22 +593,30 @@ internal sealed class Support : Form
     {
         if (!String.IsNullOrEmpty(customOidcPath)) oidcSessionPath = customOidcPath;
         if (!String.IsNullOrEmpty(customProviderPath)) oidcProviderPath = customProviderPath;
+
         Text = "Knock Knock  |  Windows preview";
         Font = baseFont;
         AutoScaleMode = AutoScaleMode.Font;
-        MinimumSize = new Size(560, 530);
-        ClientSize = new Size(730, 720);
-        BackColor = Color.FromArgb(250,249,246);
-        ForeColor = Color.FromArgb(22,22,22);
+        MinimumSize = new Size(760, 560);
+        ClientSize = new Size(920, 680);
+        BackColor = BrandPaper;
+        ForeColor = BrandInk;
         StartPosition = FormStartPosition.CenterScreen;
-        var shell = new TableLayoutPanel { Dock = DockStyle.Fill, RowCount = 3, ColumnCount = 1, Padding = new Padding(14) };
-        shell.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
-        shell.RowStyles.Add(new RowStyle(SizeType.Absolute,80));
-        shell.RowStyles.Add(new RowStyle(SizeType.Percent,100));
-        shell.RowStyles.Add(new RowStyle(SizeType.Absolute,42));
-        var header = new TableLayoutPanel { Dock = DockStyle.Fill, RowCount = 1, ColumnCount = 2 };
-        header.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,222));
-        header.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
+
+        var shell = new TableLayoutPanel { Dock = DockStyle.Fill, RowCount = 3, ColumnCount = 2 };
+        shell.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 196));
+        shell.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        shell.RowStyles.Add(new RowStyle(SizeType.Absolute, 70));
+        shell.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        shell.RowStyles.Add(new RowStyle(SizeType.Absolute, 34));
+
+        // Header spanning both columns
+        var header = new TableLayoutPanel {
+            Dock = DockStyle.Fill, RowCount = 1, ColumnCount = 2,
+            BackColor = BrandPaper, Padding = new Padding(12, 8, 16, 6)
+        };
+        header.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 192));
+        header.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         var logo = new PictureBox { Dock = DockStyle.Fill, SizeMode = PictureBoxSizeMode.Zoom, AccessibleName = "Knock Knock" };
         using (var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("brand.png"))
         using (var bitmap = Image.FromStream(stream)) {
@@ -439,28 +625,62 @@ internal sealed class Support : Form
             if (trayIcon != null) Icon = trayIcon;
         }
         logo.Disposed += delegate { logo.Image.Dispose(); };
-        header.Controls.Add(logo,0,0);
-        var tag = TextLine("Your computer is just a knock away.",48);
-        tag.Dock = DockStyle.Fill;
-        tag.TextAlign = ContentAlignment.MiddleRight;
-        header.Controls.Add(tag,1,0);
-        var library = new TabPage("Quick Answers") { BackColor = Color.White };
-        library.Controls.Add(answers);
-        var support = new TabPage("Get or give help");
-        var tools = new TabPage("Audio & AI");
-        var security = new TabPage("Security & Profile");
-        sections.AccessibleName = "Main sections";
-        sections.TabPages.AddRange(new [] { support, library, tools, security });
-        sections.SelectedIndex = 0;
-        shell.Controls.Add(header,0,0);
-        shell.Controls.Add(sections,0,1);
-        footer.Dock = DockStyle.Fill;
-        shell.Controls.Add(footer,0,2);
+        var tag = new Label {
+            Text = "Your computer is just a knock away.  ·  Attended support companion (v0.8.0-preview.1)",
+            Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleRight,
+            UseMnemonic = false, ForeColor = MutedInk, Font = smallFont
+        };
+        header.Controls.Add(logo, 0, 0);
+        header.Controls.Add(tag, 1, 0);
+        shell.Controls.Add(header, 0, 0);
+        shell.SetColumnSpan(header, 2);
+
+        // Left navigation rail
+        var rail = new FlowLayoutPanel {
+            Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, WrapContents = false,
+            BackColor = BrandInk, Padding = new Padding(8, 12, 8, 12), AutoScroll = true,
+            AccessibleName = "Main navigation"
+        };
+        string[] navTitles = {
+            "Home",
+            "Receive Assistance",
+            "Provide Assistance",
+            "Quick Answers",
+            "Account",
+            "Diagnostics",
+            "Settings",
+            "About"
+        };
+        for (int i = 0; i < navTitles.Length; i++) {
+            int idx = i;
+            var btn = new Button {
+                Text = navTitles[i], Width = 176, Height = 40,
+                FlatStyle = FlatStyle.Flat, TextAlign = ContentAlignment.MiddleLeft,
+                Padding = new Padding(10, 0, 6, 0), Margin = new Padding(0, 0, 0, 4),
+                BackColor = BrandInk, ForeColor = Color.FromArgb(238, 238, 234),
+                Cursor = Cursors.Hand, AccessibleName = navTitles[i]
+            };
+            btn.FlatAppearance.BorderSize = 0;
+            btn.FlatAppearance.MouseOverBackColor = NavHover;
+            btn.Click += delegate { NavigateTo(idx); };
+            navButtons[i] = btn;
+            rail.Controls.Add(btn);
+        }
+        shell.Controls.Add(rail, 0, 1);
+        shell.SetRowSpan(rail, 2);
+
+        // Main content area
+        shell.Controls.Add(contentHost, 1, 1);
+
+        var footerBar = new Panel { Dock = DockStyle.Fill, BackColor = BrandPaper, Padding = new Padding(14, 0, 10, 0) };
+        footerBar.Controls.Add(footer);
+        shell.Controls.Add(footerBar, 1, 2);
         Controls.Add(shell);
-        var panel = Page(support);
+
+        // Wire shared events
         finish.Visible = false;
-        finish.BackColor = Color.White;
-        finish.Click += delegate {
+        finishProvide.Visible = false;
+        Action onResumeClick = delegate {
             ResumeQuestions(delegate {
                 return MessageBox.Show(this,
                     "Any active viewer may see your questions. Have you left Quick Assist or verified that sharing is off?",
@@ -468,14 +688,17 @@ internal sealed class Support : Form
                     MessageBoxDefaultButton.Button2) == DialogResult.Yes;
             });
         };
-        launch.Click += delegate { ReviewLaunch(ConfirmLaunch, RequestLaunch); };
+        finish.Click += delegate { onResumeClick(); };
+        finishProvide.Click += delegate { onResumeClick(); };
+
+        launch.Click += delegate { role.SelectedIndex = 0; Instructions(); ReviewLaunch(ConfirmLaunch, RequestLaunch); };
+        launchProvide.Click += delegate { role.SelectedIndex = 1; Instructions(); ReviewLaunch(ConfirmLaunch, RequestLaunch); };
         role.SelectedIndexChanged += delegate { Instructions(); };
         duration.SelectedIndexChanged += delegate {
             customMinutes.Visible = duration.SelectedIndex == Minutes.Length - 1;
         };
         timer.Tick += delegate { Tick(); };
         pauseReminder.Visible = false;
-        pauseReminder.BackColor = Color.White;
         pauseReminder.Click += delegate { TogglePauseReminder(); };
         start.Click += delegate {
             if (deadline.HasValue) { ResetReminder(); return; }
@@ -502,102 +725,127 @@ internal sealed class Support : Form
                 questions.Activate();
             }
         };
-        var speaker = ActionButton("Play test sound");
-        speaker.Click += delegate { System.Media.SystemSounds.Asterisk.Play(); };
-        var mic = ActionButton("Mic privacy settings");
-        mic.BackColor = Color.White;
-        mic.Click += delegate { OpenPrivacy("ms-settings:privacy-microphone"); };
-        var sound = Page(tools);
-        sound.Controls.AddRange(new Control[] {
-            Heading("Check your speakers"),
-            TextLine("Play the Windows alert sound on this laptop. If you hear nothing, check the output device, volume and sound scheme.", 72),
-            speaker,
-            TextLine("For a conversation, agree on a separate voice call. The button below opens Windows Settings only.", 65),
-            mic, Heading("Optional local AI"),
-            TextLine("Already using Ollama with gemma3:1b? Ask a question and choose whether to hear the answer. For built-in explanations, use Quick Answers.", 88),
-            help
+
+        // --- PAGE 0: HOME ---
+        var homePage = CreatePage();
+        var homeCtas = new FlowLayoutPanel { AutoSize = true, WrapContents = true, Margin = new Padding(0, 6, 0, 8), Tag = "fullwidth" };
+        var goReceive = PrimaryButton("Receive Assistance");
+        var goProvide = SecondaryButton("Provide Assistance");
+        var goAnswers = SecondaryButton("Quick Answers");
+        var goDiag = SecondaryButton("Diagnostics");
+        goReceive.MinimumSize = new Size(158, 38);
+        goProvide.MinimumSize = new Size(148, 38);
+        goAnswers.MinimumSize = new Size(134, 38);
+        goDiag.MinimumSize = new Size(118, 38);
+        goReceive.Click += delegate { NavigateTo(1); };
+        goProvide.Click += delegate { NavigateTo(2); };
+        goAnswers.Click += delegate { NavigateTo(3); };
+        goDiag.Click += delegate { NavigateTo(5); };
+        homeCtas.Controls.AddRange(new Control[] { goReceive, goProvide, goAnswers, goDiag });
+
+        var statusCard = CardPanel(BrandPaper, 620);
+        var statusFlow = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoSize = true };
+        var statusTitle = WrapLabel("Current system status", 560);
+        statusTitle.Font = boldFont;
+        statusFlow.Controls.AddRange(new Control[] { statusTitle, homeQaStatus, homeNetStatus, homeAcctStatus, homeReminderStatus });
+        statusCard.Controls.Add(statusFlow);
+
+        homePage.Controls.AddRange(new Control[] {
+            Heading("Attended support companion"),
+            WrapLabel("Knock Knock prepares your session, explains every permission clearly, and opens Microsoft Quick Assist only after you confirm. It does not perform unattended access or enforce remote session expiry.", 600),
+            homeCtas,
+            statusCard,
+            SubHeading("How sharing stays under your control"),
+            WrapLabel("• Screen sharing and keyboard/mouse control require separate approvals inside Quick Assist.\r\n• Signing in on the Account page identifies you locally only — it never grants remote access.\r\n• Click Leave inside Quick Assist to disconnect anytime. Reminders cannot end a session.", 600)
         });
-        var secPage = Page(security);
-        var profileStatus = TextLine("", 44);
-        var userBox = new TextBox { Width = 240, MaxLength = 64, AccessibleName = "Operator username" };
-        var passBox = new TextBox { Width = 240, MaxLength = 256, UseSystemPasswordChar = true, AccessibleName = "Local passphrase" };
-        var signInBtn = ActionButton("Sign in / Register");
-        var signOutBtn = ActionButton("Sign out");
-        var deleteProfileBtn = ActionButton("Delete local profile");
-        signOutBtn.BackColor = Color.White;
-        deleteProfileBtn.BackColor = Color.White;
-        Action refreshProfile = delegate {
-            string saved = profiles.RegisteredUsername();
-            if (!String.IsNullOrEmpty(signedInUser)) {
-                profileStatus.Text = "Signed in locally as: " + signedInUser + " (does not authorize remote access).";
-                signOutBtn.Enabled = true;
-            } else if (!String.IsNullOrEmpty(saved)) {
-                profileStatus.Text = "Local profile locked (" + saved + "). Enter passphrase to sign in.";
-                if (String.IsNullOrEmpty(userBox.Text)) userBox.Text = saved;
-                signOutBtn.Enabled = false;
-            } else {
-                profileStatus.Text = "No local operator profile saved. Registration is optional.";
-                signOutBtn.Enabled = false;
-            }
-            deleteProfileBtn.Enabled = profiles.Exists();
-        };
-        signInBtn.Click += delegate {
-            string u = userBox.Text.Trim();
-            string p = passBox.Text;
-            passBox.Clear();
-            if (profiles.Exists()) {
-                if (profiles.Verify(u, p)) {
-                    signedInUser = profiles.RegisteredUsername();
-                    refreshProfile();
-                } else {
-                    profileStatus.Text = "Invalid username or passphrase for local profile.";
-                }
-            } else {
-                if (profiles.Register(u, p)) {
-                    signedInUser = u;
-                    refreshProfile();
-                } else {
-                    profileStatus.Text = "Enter a username (1-64 chars) and passphrase (at least 8 chars).";
-                }
-            }
-        };
-        signOutBtn.Click += delegate {
-            signedInUser = null;
-            passBox.Clear();
-            refreshProfile();
-        };
-        deleteProfileBtn.Click += delegate {
-            if (MessageBox.Show(this, "Delete the local DPAPI-encrypted operator profile from this Windows user account?",
-                "Delete local profile", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
-            profiles.Delete();
-            signedInUser = null;
-            passBox.Clear();
-            refreshProfile();
-        };
-        refreshProfile();
-        secPage.Controls.AddRange(new Control[] {
-            Heading("Local operator profile"),
-            TextLine("Protected locally with Windows DPAPI + PBKDF2 (100,000 iterations). Never enter your Windows account password. Signing in does NOT grant remote access.", 76),
-            profileStatus,
-            new Label { Text = "Username", AutoSize = true }, userBox,
-            new Label { Text = "Passphrase (8+ characters)", AutoSize = true }, passBox,
-            signInBtn, signOutBtn, deleteProfileBtn,
-            Heading("OIDC / PKCE sign-in (optional)")
+        navPages[0] = homePage;
+        contentHost.Controls.Add(homePage);
+
+        // --- PAGE 1: RECEIVE ASSISTANCE ---
+        var receivePage = CreatePage();
+        var remRow = new FlowLayoutPanel { AutoSize = true, WrapContents = true, Margin = new Padding(0, 4, 0, 4) };
+        remRow.Controls.AddRange(new Control[] { duration, customMinutes });
+        var remBtns = new FlowLayoutPanel { AutoSize = true, WrapContents = true, Margin = new Padding(0, 2, 0, 4) };
+        remBtns.Controls.AddRange(new Control[] { start, pauseReminder });
+        receivePage.Controls.AddRange(new Control[] {
+            Heading("Receive Assistance"),
+            network,
+            qaStatus,
+            WrapLabel("You are asking someone you trust to help with this PC.", 600),
+            steps,
+            launch,
+            notice,
+            finish,
+            SubHeading("Optional local reminder"),
+            WrapLabel("A reminder only alerts you locally; it cannot disconnect Quick Assist. Closing Knock Knock cancels the reminder.", 600),
+            remRow,
+            remBtns,
+            clock,
+            SubHeading("Connection troubleshooting"),
+            WrapLabel("If Quick Assist fails to launch, press Ctrl + Windows + Q or install Microsoft Quick Assist from the Microsoft Store. Ask the helper to confirm their network allows Quick Assist.", 600)
         });
-        var oidcStatus = TextLine("", 72);
-        var oidcHint = TextLine("", 28);
-        var issuerBox = new TextBox { Width = 340, MaxLength = 256, AccessibleName = "OIDC Issuer HTTPS URL" };
-        var clientIdBox = new TextBox { Width = 280, MaxLength = 128, AccessibleName = "OIDC public Client ID" };
-        var oidcApplyBtn = ActionButton("Apply provider");
-        var oidcSignInBtn = ActionButton("Sign in with browser (PKCE)");
-        var oidcCancelBtn = ActionButton("Cancel sign-in");
-        var oidcSwitchBtn = ActionButton("Switch account");
-        var oidcSignOutBtn = ActionButton("Sign out OIDC");
-        oidcApplyBtn.BackColor = Color.White;
-        oidcCancelBtn.BackColor = Color.White;
-        oidcSwitchBtn.BackColor = Color.White;
-        oidcSignOutBtn.BackColor = Color.White;
+        navPages[1] = receivePage;
+        contentHost.Controls.Add(receivePage);
+
+        // --- PAGE 2: PROVIDE ASSISTANCE ---
+        var providePage = CreatePage();
+        providePage.Controls.AddRange(new Control[] {
+            Heading("Provide Assistance"),
+            WrapLabel("You are helping another person with their explicit consent.", 600),
+            WrapLabel("1) In Quick Assist, choose Help someone and sign in with your Microsoft account.\r\n2) Share the temporary 6-digit code directly with the receiving person.\r\n3) Wait for them to approve screen sharing before viewing.\r\n4) Request keyboard/mouse control only if genuinely needed — they can decline or press Leave anytime.", 600),
+            launchProvide,
+            provideNotice,
+            finishProvide,
+            SubHeading("Recovery & safety tips"),
+            WrapLabel("• Never ask for someone's Windows password or OIDC tokens.\r\n• If the connection drops, do not expect Knock Knock to reconnect automatically.\r\n• Press Ctrl + Windows + Q to open Quick Assist directly if the protocol launch fails.", 600)
+        });
+        navPages[2] = providePage;
+        contentHost.Controls.Add(providePage);
+
+        // --- PAGE 3: QUICK ANSWERS ---
+        answers.Dock = DockStyle.Fill;
+        answers.Visible = false;
+        navPages[3] = answers;
+        contentHost.Controls.Add(answers);
+
+        // --- PAGE 4: ACCOUNT (PLAIN-LANGUAGE + COLLAPSIBLE ADVANCED SETTINGS) ---
+        var accountPage = CreatePage();
+        var acctNotice = WrapLabel("Optional: signing in identifies you on this PC only. It never authorizes remote access to another computer.", 600);
+        acctNotice.ForeColor = MutedInk;
+
+        var oidcStatus = WrapLabel("", 600);
+        var oidcHint = WrapLabel("", 600);
+        oidcHint.ForeColor = MutedInk;
+        var issuerBox = new TextBox { Width = 380, MaxLength = 256, AccessibleName = "OIDC Issuer HTTPS URL" };
+        var clientIdBox = new TextBox { Width = 320, MaxLength = 128, AccessibleName = "OIDC public Client ID" };
+        var oidcApplyBtn = SecondaryButton("Apply provider");
+        var oidcSignInBtn = PrimaryButton("Sign in with browser");
+        var oidcCancelBtn = SecondaryButton("Cancel sign-in");
+        var oidcSwitchBtn = SecondaryButton("Switch account");
+        var oidcSignOutBtn = SecondaryButton("Sign out");
+        oidcSignInBtn.MinimumSize = new Size(165, 36);
+        oidcCancelBtn.MinimumSize = new Size(118, 36);
+        oidcSwitchBtn.MinimumSize = new Size(124, 36);
+        oidcSignOutBtn.MinimumSize = new Size(92, 36);
         oidcCancelBtn.Enabled = false;
+
+        var advancedToggleBtn = SecondaryButton("Show advanced provider settings");
+        var advancedPanel = new FlowLayoutPanel {
+            FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoSize = true,
+            Visible = false, BackColor = BrandPaper, Padding = new Padding(12),
+            Margin = new Padding(0, 6, 0, 10), BorderStyle = BorderStyle.FixedSingle
+        };
+        advancedPanel.Controls.AddRange(new Control[] {
+            WrapLabel("For administrators or testers: configure an HTTPS OpenID Connect provider (Microsoft Entra ID, Google Identity, Keycloak, or Auth0) using Authorization Code + PKCE. No client secret is embedded.", 560),
+            new Label { Text = "Provider Issuer URL (HTTPS)", AutoSize = true, Margin = new Padding(0, 6, 0, 2) }, issuerBox,
+            new Label { Text = "Public Client ID", AutoSize = true, Margin = new Padding(0, 6, 0, 2) }, clientIdBox,
+            oidcApplyBtn
+        });
+        advancedToggleBtn.Click += delegate {
+            advancedPanel.Visible = !advancedPanel.Visible;
+            advancedToggleBtn.Text = advancedPanel.Visible ? "Hide advanced provider settings" : "Show advanced provider settings";
+        };
+
         string oidcPath = oidcSessionPath;
         var savedProv = OidcClient.LoadProviderConfig(oidcProviderPath);
         if (savedProv != null) {
@@ -606,9 +854,11 @@ internal sealed class Support : Form
             issuerBox.Text = confirmedIssuer;
             clientIdBox.Text = confirmedClientId;
         }
+
         Action<AuthState, string> updateOidcUi = delegate(AuthState state, string detail) {
             authState = state;
             var sess = activeSession ?? OidcClient.LoadSession(oidcPath);
+            bool hasProv = OidcClient.IsValidHttpsUrl(confirmedIssuer) && !String.IsNullOrWhiteSpace(confirmedClientId);
             if (state == AuthState.Authenticated && sess != null) {
                 activeSession = sess;
                 string name = !String.IsNullOrEmpty(sess.DisplayName) ? sess.DisplayName : sess.Subject;
@@ -617,14 +867,19 @@ internal sealed class Support : Form
                 string expText = DateTime.TryParse(sess.ExpiresAtUtc, null, System.Globalization.DateTimeStyles.RoundtripKind, out expUtc)
                     ? expUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss") + " local (" + expUtc.ToUniversalTime().ToString("HH:mm:ss") + " UTC)"
                     : sess.ExpiresAtUtc;
-                oidcStatus.Text = "State: Authenticated  |  Account: " + name + " (" + acct + ")\r\nProvider: " + sess.Issuer + "\r\nExpires: " + expText + "  (Does not authorize remote access)";
+                oidcStatus.Text = "Signed in as " + name + " (" + acct + ")\r\nStatus: Authenticated  ·  Expires: " + expText;
+                oidcSignInBtn.Text = "Reauthenticate";
                 authTimer.Start();
             } else {
                 if (state != AuthState.DiscoveringProvider && state != AuthState.WaitingForBrowser && state != AuthState.ValidatingIdentity) {
                     activeSession = null;
                     authTimer.Stop();
                 }
-                oidcStatus.Text = "State: " + state + "  ·  " + detail;
+                string friendly = state == AuthState.Expired ? "Session expired — please sign in again."
+                    : state == AuthState.SignedOut ? (hasProv ? "Signed out. Ready to continue with your configured provider." : "Signed out. Configure a provider under Advanced settings if needed.")
+                    : detail;
+                oidcStatus.Text = "Status: " + state + "  ·  " + friendly;
+                oidcSignInBtn.Text = hasProv ? "Continue with configured provider" : "Sign in with browser";
             }
             bool busy = state == AuthState.DiscoveringProvider || state == AuthState.WaitingForBrowser || state == AuthState.ValidatingIdentity || state == AuthState.SigningOut;
             oidcSignInBtn.Enabled = !busy;
@@ -632,17 +887,21 @@ internal sealed class Support : Form
             oidcApplyBtn.Enabled = !busy;
             oidcCancelBtn.Enabled = busy;
             oidcSignOutBtn.Enabled = busy || (sess != null && state != AuthState.SignedOut);
+            UpdateHomeSummary();
         };
+
         Action<DateTime> checkAuthExpiry = delegate(DateTime nowUtc) {
             if (authState != AuthState.Authenticated) return;
             var sess = activeSession ?? OidcClient.LoadSession(oidcPath);
             if (sess == null || sess.IsExpired(nowUtc)) {
                 OidcClient.ClearSession(oidcPath);
                 activeSession = null;
-                updateOidcUi(AuthState.Expired, "Active OIDC session expired. Reauthenticate to continue.");
+                lastErrorCategory = "Oidc:SessionExpired";
+                updateOidcUi(AuthState.Expired, "Active session expired. Sign in again to continue.");
             }
         };
         authTimer.Tick += delegate { checkAuthExpiry(DateTime.UtcNow); };
+
         Action refreshOidc = delegate {
             authState = AuthState.Initializing;
             var sess = OidcClient.LoadSession(oidcPath);
@@ -650,16 +909,17 @@ internal sealed class Support : Form
             if (resolved == AuthState.Expired) {
                 OidcClient.ClearSession(oidcPath);
                 activeSession = null;
-                updateOidcUi(AuthState.Expired, "Previous session expired and was cleared. Reauthenticate to continue.");
+                updateOidcUi(AuthState.Expired, "Previous session expired and was cleared.");
             } else if (resolved == AuthState.SignedOut) {
                 if (sess != null) OidcClient.ClearSession(oidcPath);
                 activeSession = null;
-                updateOidcUi(AuthState.SignedOut, "Configure an HTTPS OIDC Issuer and public Client ID (PKCE, no client secret).");
+                updateOidcUi(AuthState.SignedOut, "Signed out.");
             } else {
                 activeSession = sess;
                 updateOidcUi(AuthState.Authenticated, "");
             }
         };
+
         Action applyProvider = delegate {
             if (signingInOidc) return;
             confirmedIssuer = OidcClient.NormalizeIssuer(issuerBox.Text);
@@ -669,12 +929,16 @@ internal sealed class Support : Form
             refreshOidc();
         };
         oidcApplyBtn.Click += delegate { applyProvider(); };
+
         Func<bool, System.Threading.Tasks.Task> startOidcFlow = async delegate(bool switchAccount) {
             if (signingInOidc) return;
             string issuer = OidcClient.NormalizeIssuer(issuerBox.Text);
             string cid = clientIdBox.Text.Trim();
             if (!OidcClient.IsValidHttpsUrl(issuer) || String.IsNullOrWhiteSpace(cid)) {
-                updateOidcUi(AuthState.Failed, "Missing/invalid configuration: enter an HTTPS Issuer URL and public Client ID.");
+                advancedPanel.Visible = true;
+                advancedToggleBtn.Text = "Hide advanced provider settings";
+                lastErrorCategory = "Oidc:InvalidConfiguration";
+                updateOidcUi(AuthState.Failed, "Enter an HTTPS provider address and Client ID in Advanced settings first.");
                 return;
             }
             if (issuer != confirmedIssuer || cid != confirmedClientId) {
@@ -692,7 +956,7 @@ internal sealed class Support : Form
             var flowCts = new System.Threading.CancellationTokenSource();
             oidcLoginCts = flowCts;
             try {
-                updateOidcUi(AuthState.DiscoveringProvider, "Discovering OpenID Connect metadata…");
+                updateOidcUi(AuthState.DiscoveringProvider, "Connecting to identity provider…");
                 using (var http = OidcClient.CreateHttpClient()) {
                     var meta = await OidcClient.DiscoverAsync(http, issuer, flowCts.Token);
                     using (var listener = new System.Net.HttpListener()) {
@@ -720,17 +984,19 @@ internal sealed class Support : Form
                         ctx.Response.ContentLength64 = html.Length;
                         await ctx.Response.OutputStream.WriteAsync(html, 0, html.Length);
                         ctx.Response.Close();
-                        updateOidcUi(AuthState.ValidatingIdentity, "Validating RS256 ID token signature and claims…");
+                        updateOidcUi(AuthState.ValidatingIdentity, "Verifying identity token…");
                         bool consumed = false;
                         string code = OidcClient.ValidateCallback(rawCode, retState, err, state, ref consumed);
                         var sess = await OidcClient.ExchangeCodeAsync(http, meta, cid, code, redirectUri, verifier, nonce, DateTime.UtcNow, flowCts.Token);
                         OidcClient.SaveSession(oidcPath, sess);
                         activeSession = sess;
+                        lastErrorCategory = "None";
                         oidcHint.Text = "";
                         updateOidcUi(AuthState.Authenticated, "");
                     }
                 }
             } catch (OidcValidationException ex) {
+                lastErrorCategory = "Oidc:" + ex.Reason;
                 if (switchAccount && priorSession != null && !priorSession.IsExpired(DateTime.UtcNow)) {
                     activeSession = priorSession;
                     updateOidcUi(AuthState.Authenticated, "");
@@ -742,6 +1008,7 @@ internal sealed class Support : Form
                     updateOidcUi(next, OidcClient.RedactSecrets(ex.Message));
                 }
             } catch (OperationCanceledException) {
+                lastErrorCategory = "Oidc:Cancelled";
                 if (switchAccount && priorSession != null && !priorSession.IsExpired(DateTime.UtcNow)) {
                     activeSession = priorSession;
                     updateOidcUi(AuthState.Authenticated, "");
@@ -750,6 +1017,7 @@ internal sealed class Support : Form
                     updateOidcUi(AuthState.Cancelled, "Sign-in cancelled.");
                 }
             } catch (Exception ex) {
+                lastErrorCategory = "Oidc:" + ex.GetType().Name;
                 if (switchAccount && priorSession != null && !priorSession.IsExpired(DateTime.UtcNow)) {
                     activeSession = priorSession;
                     updateOidcUi(AuthState.Authenticated, "");
@@ -772,7 +1040,7 @@ internal sealed class Support : Form
             }
         };
         oidcSignOutBtn.Click += delegate {
-            updateOidcUi(AuthState.SigningOut, "Clearing local OIDC session…");
+            updateOidcUi(AuthState.SigningOut, "Clearing local session…");
             if (oidcLoginCts != null) {
                 try { oidcLoginCts.Cancel(); }
                 catch (ObjectDisposedException) {}
@@ -780,7 +1048,7 @@ internal sealed class Support : Form
             activeSession = null;
             OidcClient.ClearSession(oidcPath);
             oidcHint.Text = "";
-            updateOidcUi(AuthState.SignedOut, "Signed out. Local OIDC session cache cleared.");
+            updateOidcUi(AuthState.SignedOut, "Signed out. Local session cache cleared.");
         };
         EventHandler onProviderEdit = delegate {
             if (signingInOidc) return;
@@ -789,37 +1057,207 @@ internal sealed class Support : Form
         };
         issuerBox.TextChanged += onProviderEdit;
         clientIdBox.TextChanged += onProviderEdit;
+
+        var oidcBtnRow = new FlowLayoutPanel { AutoSize = true, WrapContents = true, Margin = new Padding(0, 4, 0, 4), Tag = "fullwidth" };
+        oidcBtnRow.Controls.AddRange(new Control[] { oidcSignInBtn, oidcCancelBtn, oidcSwitchBtn, oidcSignOutBtn });
+
+        // Local operator profile
+        var profileStatus = WrapLabel("", 600);
+        var userBox = new TextBox { Width = 260, MaxLength = 64, AccessibleName = "Operator username" };
+        var passBox = new TextBox { Width = 260, MaxLength = 256, UseSystemPasswordChar = true, AccessibleName = "Local passphrase" };
+        var signInBtn = PrimaryButton("Create local profile");
+        var signOutBtn = SecondaryButton("Sign out");
+        var deleteProfileBtn = SecondaryButton("Delete local profile");
+        Action refreshProfile = delegate {
+            string saved = profiles.RegisteredUsername();
+            if (!String.IsNullOrEmpty(signedInUser)) {
+                profileStatus.Text = "Signed in locally as: " + signedInUser + " (does not authorize remote access).";
+                signInBtn.Text = "Unlock local profile";
+                signOutBtn.Enabled = true;
+            } else if (!String.IsNullOrEmpty(saved)) {
+                profileStatus.Text = "Local profile locked (" + saved + "). Enter your passphrase to unlock.";
+                signInBtn.Text = "Unlock local profile";
+                if (String.IsNullOrEmpty(userBox.Text)) userBox.Text = saved;
+                signOutBtn.Enabled = false;
+            } else {
+                profileStatus.Text = "No local operator profile saved. Registration is optional.";
+                signInBtn.Text = "Create local profile";
+                signOutBtn.Enabled = false;
+            }
+            deleteProfileBtn.Enabled = profiles.Exists();
+            UpdateHomeSummary();
+        };
+        signInBtn.Click += delegate {
+            string u = userBox.Text.Trim();
+            string p = passBox.Text;
+            passBox.Clear();
+            if (profiles.Exists()) {
+                if (profiles.Verify(u, p)) {
+                    signedInUser = profiles.RegisteredUsername();
+                    lastErrorCategory = "None";
+                    refreshProfile();
+                } else {
+                    lastErrorCategory = "LocalProfile:InvalidCredentials";
+                    profileStatus.Text = "Invalid username or passphrase for local profile.";
+                }
+            } else {
+                if (profiles.Register(u, p)) {
+                    signedInUser = u;
+                    lastErrorCategory = "None";
+                    refreshProfile();
+                } else {
+                    lastErrorCategory = "LocalProfile:ValidationFailed";
+                    profileStatus.Text = "Enter a username (1-64 chars) and passphrase (at least 8 chars).";
+                }
+            }
+        };
+        signOutBtn.Click += delegate { signedInUser = null; passBox.Clear(); refreshProfile(); };
+        deleteProfileBtn.Click += delegate {
+            if (MessageBox.Show(this, "Delete the local DPAPI-encrypted operator profile from this Windows user account?",
+                "Delete local profile", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+            profiles.Delete();
+            signedInUser = null;
+            passBox.Clear();
+            refreshProfile();
+        };
+        var localBtnRow = new FlowLayoutPanel { AutoSize = true, WrapContents = true, Margin = new Padding(0, 4, 0, 8), Tag = "fullwidth" };
+        localBtnRow.Controls.AddRange(new Control[] { signInBtn, signOutBtn, deleteProfileBtn });
+
         refreshOidc();
+        refreshProfile();
+
+        accountPage.Controls.AddRange(new Control[] {
+            Heading("Account"),
+            acctNotice,
+            SubHeading("Identity provider sign-in"),
+            oidcStatus,
+            oidcHint,
+            oidcBtnRow,
+            advancedToggleBtn,
+            advancedPanel,
+            SubHeading("Local offline profile"),
+            WrapLabel("Protected with Windows DPAPI + PBKDF2 (100,000 iterations, atomic save). Never enter your Windows password.", 600),
+            profileStatus,
+            new Label { Text = "Username", AutoSize = true, Margin = new Padding(0, 4, 0, 2) }, userBox,
+            new Label { Text = "Passphrase (8+ characters)", AutoSize = true, Margin = new Padding(0, 4, 0, 2) }, passBox,
+            localBtnRow
+        });
+        navPages[4] = accountPage;
+        contentHost.Controls.Add(accountPage);
+
+        // --- PAGE 5: DIAGNOSTICS ---
+        var diagPage = CreatePage();
+        diagnosticsBox = new TextBox {
+            Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical,
+            Width = 620, Height = 340, BackColor = BrandPaper,
+            Font = monoFont, AccessibleName = "Sanitized diagnostics report", Tag = "fullwidth"
+        };
+        var runDiagBtn = PrimaryButton("Run Diagnostics");
+        var copyDiagBtn = SecondaryButton("Copy Sanitized Report");
+        var exportDiagBtn = SecondaryButton("Export Report");
+        var diagStatus = WrapLabel("Ready. Reports are generated locally and never uploaded automatically.", 600);
+        diagStatus.ForeColor = MutedInk;
+        runDiagBtn.Click += delegate {
+            RefreshDiagnostics();
+            diagStatus.Text = "Diagnostics updated at " + DateTime.Now.ToString("HH:mm:ss") + " local time.";
+        };
+        copyDiagBtn.Click += delegate {
+            if (String.IsNullOrEmpty(diagnosticsBox.Text)) RefreshDiagnostics();
+            try {
+                Clipboard.SetText(diagnosticsBox.Text);
+                diagStatus.Text = "Sanitized report copied to clipboard.";
+            } catch (ExternalException) {
+                diagStatus.Text = "Clipboard unavailable. Select text and press Ctrl+C.";
+            }
+        };
+        exportDiagBtn.Click += delegate {
+            using (var sfd = new SaveFileDialog {
+                Title = "Export sanitized diagnostics report",
+                Filter = "Text report (*.txt)|*.txt|JSON report (*.json)|*.json",
+                FileName = "knock-knock-diagnostics.txt"
+            }) {
+                if (sfd.ShowDialog(this) != DialogResult.OK) return;
+                bool oidcConfigured = OidcClient.IsValidHttpsUrl(confirmedIssuer) && !String.IsNullOrWhiteSpace(confirmedClientId);
+                var snap = LocalDiagnostics.Collect(IsQuickAssistAvailable(), profiles.Exists(), oidcConfigured, authState, lastErrorCategory, selfTestStatus);
+                string body = sfd.FileName.EndsWith(".json", StringComparison.OrdinalIgnoreCase)
+                    ? LocalDiagnostics.FormatJsonReport(snap)
+                    : LocalDiagnostics.FormatTextReport(snap);
+                File.WriteAllText(sfd.FileName, body, System.Text.Encoding.UTF8);
+                diagStatus.Text = "Exported sanitized report to: " + Path.GetFileName(sfd.FileName);
+            }
+        };
+        var diagBtns = new FlowLayoutPanel { AutoSize = true, WrapContents = true, Margin = new Padding(0, 4, 0, 6) };
+        diagBtns.Controls.AddRange(new Control[] { runDiagBtn, copyDiagBtn, exportDiagBtn });
+        diagPage.Controls.AddRange(new Control[] {
+            Heading("Local Diagnostics"),
+            WrapLabel("Inspect application health, OS compatibility, Quick Assist availability, memory usage, and auth state. Passwords, tokens, emails, and IP addresses are excluded.", 600),
+            diagBtns,
+            diagStatus,
+            diagnosticsBox
+        });
+        navPages[5] = diagPage;
+        contentHost.Controls.Add(diagPage);
+
+        // --- PAGE 6: SETTINGS (TRAY + AUDIO + OPTIONAL LOCAL AI) ---
+        var settingsPage = CreatePage();
+        var speaker = PrimaryButton("Play test sound");
+        speaker.Click += delegate { System.Media.SystemSounds.Asterisk.Play(); };
+        var mic = SecondaryButton("Mic privacy settings");
+        mic.Click += delegate { OpenUri("ms-settings:privacy-microphone", "Open Windows Settings > Privacy and security to check permissions."); };
+        var soundBtns = new FlowLayoutPanel { AutoSize = true, WrapContents = true, Margin = new Padding(0, 4, 0, 6) };
+        soundBtns.Controls.AddRange(new Control[] { speaker, mic });
+        settingsPage.Controls.AddRange(new Control[] {
+            Heading("Settings"),
+            SubHeading("Window behavior"),
+            minimizeToTray,
+            WrapLabel("When enabled, minimizing Knock Knock moves it to the Windows system tray. Double-click the tray icon to restore.", 600),
+            SubHeading("Audio checks"),
+            WrapLabel("Play a local Windows alert sound or open microphone privacy settings. Knock Knock never captures microphone or camera audio.", 600),
+            soundBtns,
+            SubHeading("Optional local AI (Ollama)"),
+            WrapLabel("Already running Ollama with gemma3:1b on 127.0.0.1:11434? Open the single-turn local question window. For zero-setup offline answers, use Quick Answers (Ctrl+F).", 600),
+            help
+        });
+        navPages[6] = settingsPage;
+        contentHost.Controls.Add(settingsPage);
+
+        // --- PAGE 7: ABOUT ---
+        var aboutPage = CreatePage();
+        var repoBtn = SecondaryButton("Open GitHub repository");
+        repoBtn.Click += delegate { OpenUri("https://github.com/Shashwatology/knock-knock", "Visit https://github.com/Shashwatology/knock-knock in your browser."); };
+        aboutPage.Controls.AddRange(new Control[] {
+            Heading("About Knock Knock"),
+            WrapLabel("Knock Knock v0.8.0-preview.1  ·  Unsigned Windows preview\r\nYour computer is just a knock away.", 600),
+            SubHeading("Important boundaries"),
+            WrapLabel("• Remote screen sharing and keyboard/mouse control are currently delegated to Microsoft Quick Assist.\r\n• Independent remote desktop transport and enforced session expiry remain open under Issue #13.\r\n• Local reminders cannot disconnect Quick Assist.\r\n• Authentication identifies the local operator only and never authorizes remote device access.", 600),
+            SubHeading("Open-source status"),
+            WrapLabel("Repository: https://github.com/Shashwatology/knock-knock\r\nLicense: Pending maintainer selection (see CONTRIBUTING.md).", 600),
+            repoBtn
+        });
+        navPages[7] = aboutPage;
+        contentHost.Controls.Add(aboutPage);
+
         powerHandler = delegate(object s, Microsoft.Win32.PowerModeChangedEventArgs ev) {
             if (ev.Mode == Microsoft.Win32.PowerModes.Resume && IsHandleCreated && !IsDisposed) {
                 BeginInvoke((Action)delegate { checkAuthExpiry(DateTime.UtcNow); });
             }
         };
         Microsoft.Win32.SystemEvents.PowerModeChanged += powerHandler;
+
+        // Wire self-test handles
         testOidcSignInBtn = oidcSignInBtn;
         testOidcCancelBtn = oidcCancelBtn;
         testOidcSignOutBtn = oidcSignOutBtn;
         testOidcApplyBtn = oidcApplyBtn;
+        testAdvancedToggleBtn = advancedToggleBtn;
+        testAdvancedPanel = advancedPanel;
         testIssuerBox = issuerBox;
         testClientIdBox = clientIdBox;
         testOidcStatus = oidcStatus;
         testUpdateOidcUi = updateOidcUi;
         testCheckAuthExpiry = checkAuthExpiry;
-        secPage.Controls.AddRange(new Control[] {
-            TextLine("Connect an external OpenID Connect provider (e.g. Microsoft Entra ID, Google, Keycloak, Auth0) using OAuth 2.0 Authorization Code + PKCE. No client secret is embedded.", 64),
-            oidcStatus, oidcHint,
-            new Label { Text = "OIDC Issuer (HTTPS)", AutoSize = true }, issuerBox,
-            new Label { Text = "Public Client ID", AutoSize = true }, clientIdBox,
-            oidcApplyBtn, oidcSignInBtn, oidcCancelBtn, oidcSwitchBtn, oidcSignOutBtn
-        });
-        panel.Controls.AddRange(new Control[] {
-            Heading("Attended support"), network, qaStatus, role, steps, launch,
-            notice, finish,
-            Heading("Reminder only"), duration, customMinutes, start, pauseReminder, clock,
-            TextLine("A reminder cannot grant or end access. Closing Knock Knock cancels the reminder.", 60),
-            minimizeToTray
-        });
-        Activated += delegate { UpdateNetwork(); UpdateQuickAssistStatus(); checkAuthExpiry(DateTime.UtcNow); };
+
+        Activated += delegate { UpdateNetwork(); UpdateQuickAssistStatus(); checkAuthExpiry(DateTime.UtcNow); UpdateHomeSummary(); };
         Resize += delegate {
             if (minimizeToTray.Checked && WindowState == FormWindowState.Minimized) {
                 Hide();
@@ -839,9 +1277,12 @@ internal sealed class Support : Form
                 catch (ObjectDisposedException) {}
             }
         };
+
         clock.Text = FormatReminderSummary(null, null, DateTime.UtcNow, false, TimeZoneInfo.Local);
+        UpdateNetwork();
         UpdateQuickAssistStatus();
         Instructions();
+        NavigateTo(0);
     }
 
     [DllImport("user32.dll", CharSet = CharSet.Auto)]
@@ -899,6 +1340,10 @@ internal sealed class Support : Form
             Icon = null;
             if (trayIcon != null) trayIcon.Dispose();
             headingFont.Dispose();
+            subHeadingFont.Dispose();
+            boldFont.Dispose();
+            smallFont.Dispose();
+            monoFont.Dispose();
             baseFont.Dispose();
         }
         base.Dispose(disposing);
@@ -917,14 +1362,15 @@ internal sealed class Support : Form
             reportPath = args[2];
         }
         string isolatedCache = selfTest
-            ? System.IO.Path.Combine(System.IO.Path.GetTempPath(), "kk-ui-oidc-" + Guid.NewGuid().ToString("N") + ".dpapi")
+            ? Path.Combine(Path.GetTempPath(), "kk-ui-oidc-" + Guid.NewGuid().ToString("N") + ".dpapi")
             : null;
         string isolatedProv = selfTest
-            ? System.IO.Path.Combine(System.IO.Path.GetTempPath(), "kk-ui-prov-" + Guid.NewGuid().ToString("N") + ".json")
+            ? Path.Combine(Path.GetTempPath(), "kk-ui-prov-" + Guid.NewGuid().ToString("N") + ".json")
             : null;
         try {
         using (var window = new Support(isolatedCache, isolatedProv)) {
             if (selfTest) {
+                window.selfTestStatus = "Running self-test";
                 var now = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
                 string[] expected = { "00:10", "00:15", "00:30", "01:00", "02:00", "06:00", "12:00", "24:00", "25:00", "48:00" };
                 if (window.duration.Items.Count != expected.Length + 1 || Minutes.Length != expected.Length + 1) return 1;
@@ -952,11 +1398,11 @@ internal sealed class Support : Form
                 window.Show();
                 Application.DoEvents();
                 if (!Answers.Check()) return 5;
-                if (window.sections.SelectedIndex != 0) return 7;
-                window.sections.SelectedIndex = 2;
+                if (window.activeNavIndex != 0) return 7;
+                window.NavigateTo(2);
                 var msg = new Message();
-                if (!window.ProcessCmdKey(ref msg, Keys.Control | Keys.F) || window.sections.SelectedIndex != 1) return 6;
-                window.sections.SelectedIndex = 0;
+                if (!window.ProcessCmdKey(ref msg, Keys.Control | Keys.F) || window.activeNavIndex != 3) return 6;
+                window.NavigateTo(1);
                 if (!window.CheckHandoff()) return 8;
                 var t0 = DateTime.UtcNow;
                 window.startedUtc = t0;
@@ -982,15 +1428,17 @@ internal sealed class Support : Form
                     if (review.CancelButton == null || !review.Controls[0].Controls[1].Text.Contains("WARNING")) return 16;
                 }
                 if (!window.CheckAuthUiRecovery()) return 17;
+                if (!LocalDiagnostics.Check()) return 19;
+                if (!window.CheckNavigationAndAdvancedToggle()) return 20;
                 return 0;
             }
             Application.Run(window);
         }
         } finally {
-            if (!String.IsNullOrEmpty(isolatedCache) && System.IO.File.Exists(isolatedCache))
-                System.IO.File.Delete(isolatedCache);
-            if (!String.IsNullOrEmpty(isolatedProv) && System.IO.File.Exists(isolatedProv))
-                System.IO.File.Delete(isolatedProv);
+            if (!String.IsNullOrEmpty(isolatedCache) && File.Exists(isolatedCache))
+                File.Delete(isolatedCache);
+            if (!String.IsNullOrEmpty(isolatedProv) && File.Exists(isolatedProv))
+                File.Delete(isolatedProv);
         }
         return 0;
     }

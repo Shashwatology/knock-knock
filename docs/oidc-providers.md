@@ -17,4 +17,7 @@ Knock Knock uses standard **OAuth 2.0 Authorization Code Flow with PKCE (`S256`)
 4. Select **Sign in with browser (PKCE)**.
 5. Signing in identifies the local operator only; it **never** authorizes remote screen sharing or control on any device.
 
-> **Verification Status**: Local loopback `HttpListener` OIDC PKCE + RS256 JWKS verification is verified end-to-end in `AuthTests` (`AUTH-30`). Live external provider sign-in requires registering a tenant/client ID and completing interactive browser login.
+> **Provider Implementation Notes (verified against official docs)**:
+> - **Microsoft Entra ID**: Register under *Mobile and desktop applications* with loopback redirect `http://localhost` / `http://127.0.0.1` and set **Allow public client flows = Yes** for PKCE `S256` without a client secret.
+> - **Google Identity**: Prefers explicit IPv4 loopback `http://127.0.0.1:<port>` (not `localhost`) to avoid local firewall issues. Note that Google's *Desktop app* OAuth client still issues a non-confidential `client_secret`; verify interactively whether your client configuration requires sending it, because `OidcClient.cs` intentionally never embeds or sends a `client_secret`.
+> - **Verification Status**: Local loopback `HttpListener` OIDC PKCE + RS256 JWKS verification is verified end-to-end in `AuthTests` (`AUTH-30`). Live external provider sign-in requires registering a tenant/client ID and completing interactive browser login.
