@@ -487,6 +487,29 @@ internal static class AuthTests
                         }
                     }
                 });
+
+                RecordPass(results, "AUTH-35", "Atomic session cache write strips raw tokens and leaves zero temp files", "Tokens stripped, atomic replace", temp, delegate {
+                    OidcClient.SaveSession(temp, validSession);
+                    OidcClient.SaveSession(temp, validSession);
+                    var loaded = OidcClient.LoadSession(temp);
+                    if (loaded == null || loaded.AccessToken != null || loaded.IdToken != null)
+                        throw new InvalidOperationException("Raw tokens persisted on disk.");
+                    string[] leftover = Directory.GetFiles(Path.GetDirectoryName(temp), Path.GetFileName(temp) + ".tmp.*");
+                    if (leftover.Length != 0) throw new InvalidOperationException("Temp files left behind.");
+                    OidcClient.ClearSession(temp);
+                });
+
+                RecordPass(results, "AUTH-36", "Non-secret OIDC provider config atomic save and load", "Issuer and ClientId restored", temp, delegate {
+                    string pFile = Path.Combine(Path.GetTempPath(), "kk-prov-" + Guid.NewGuid().ToString("N") + ".json");
+                    try {
+                        OidcClient.SaveProviderConfig(pFile, issuer + "/", " " + clientId + " ");
+                        var cfg = OidcClient.LoadProviderConfig(pFile);
+                        if (cfg == null || cfg.Issuer != issuer || cfg.ClientId != clientId)
+                            throw new InvalidOperationException("Provider config mismatch.");
+                    } finally {
+                        if (File.Exists(pFile)) File.Delete(pFile);
+                    }
+                });
             }
 
             if (!String.IsNullOrEmpty(reportPath)) {
@@ -499,7 +522,7 @@ internal static class AuthTests
             foreach (var r in results) {
                 if (!r.passed) return false;
             }
-            return results.Count == 34;
+            return results.Count == 36;
         }
         } finally {
             if (File.Exists(temp)) File.Delete(temp);
