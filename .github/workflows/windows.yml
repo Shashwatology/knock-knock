@@ -24,11 +24,11 @@ jobs:
         shell: pwsh
         run: |
           $compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
-          & $compiler /nologo /codepage:65001 /target:winexe /platform:anycpu /optimize+ /out:KnockKnock.exe /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Net.Http.dll /reference:System.Web.Extensions.dll /reference:Microsoft.CSharp.dll windows\KnockKnock.cs windows\LocalHelp.cs windows\ModelChecks.cs windows\Answers.cs /resource:assets\knock-knock.png,brand.png
+          & $compiler /nologo /codepage:65001 /target:winexe /platform:anycpu /optimize+ /out:KnockKnock.exe /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Net.Http.dll /reference:System.Web.Extensions.dll /reference:System.Security.dll /reference:Microsoft.CSharp.dll windows\KnockKnock.cs windows\LocalHelp.cs windows\ModelChecks.cs windows\Answers.cs windows\ProfileStore.cs /resource:assets\knock-knock.png,brand.png
           if ($LASTEXITCODE -ne 0) { throw 'Compilation failed' }
           $test = Start-Process -FilePath .\KnockKnock.exe -ArgumentList '--self-test' -PassThru
           if (!$test.WaitForExit(30000)) { throw 'Windows self-test timed out' }
-          $checks = @{ 1='durations'; 2='timer'; 3='support roles'; 4='local model'; 5='library'; 6='search shortcut'; 7='initial tab'; 8='support confirmation and privacy'; 9='custom duration'; 10='reminder summary and timezone'; 11='pause and resume reminder'; 12='paused expiry and tray defaults' }
+          $checks = @{ 1='durations'; 2='timer'; 3='support roles'; 4='local model'; 5='library'; 6='search shortcut'; 7='initial tab'; 8='support confirmation and privacy'; 9='custom duration'; 10='reminder summary and timezone'; 11='pause and resume reminder'; 12='paused expiry and tray defaults'; 13='DPAPI and PBKDF2 local profile store'; 14='duplicate launch window guard' }
           if ($test.ExitCode -ne 0) {
             throw "Windows self-test failed: $($test.ExitCode) $($checks[$test.ExitCode])"
           }
@@ -61,11 +61,11 @@ jobs:
         run: |
           sed -i 's/\r$//' SHA256SUMS.txt
           sha256sum --check SHA256SUMS.txt
-          if gh release view v0.6.0-preview.1 >/dev/null 2>&1; then
+          if gh release view v0.7.0-preview.1 >/dev/null 2>&1; then
             echo 'Preview already published. Existing assets will not be replaced.'
             exit 0
           fi
-          gh release create v0.6.0-preview.1 KnockKnock.exe SHA256SUMS.txt \
+          gh release create v0.7.0-preview.1 KnockKnock.exe SHA256SUMS.txt \
             --target "$GITHUB_SHA" --prerelease \
-            --title "Knock Knock for Windows · Reminder and tray preview" \
-            --notes "Unsigned Windows preview. Eleven local reminder choices, opt-in tray, Copy answer and Check model. Pause mutes the reminder without moving its deadline. Confirmation closes local questions and pauses reopening in this app instance. Only Quick Assist can end sharing. No mic or camera capture. Open Microsoft Quick Assist with a trusted person and set a local reminder. Quick Assist handles all sharing and control. Reminders do not grant, revoke or end access. No unattended access. Physical two-device testing pending. Read the Windows guide in the repository before use."
+            --title "Knock Knock for Windows · Security & hardening preview" \
+            --notes "Unsigned Windows preview. Adds optional DPAPI + PBKDF2 local operator profile, duplicate Quick Assist launch guard, clearer screen/input/audio permission separation, and GDI+/COM disposal fixes. Quick Assist handles all sharing and control. Reminders do not grant, revoke or end access. No unattended access. Physical two-device testing pending."

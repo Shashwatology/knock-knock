@@ -1,5 +1,12 @@
 # Release notes
 
+## v0.7.0-preview.1
+
+- Add optional local operator profile in **Security & Profile** using Windows DPAPI (`DataProtectionScope.CurrentUser`) and PBKDF2 (100,000 iterations, random salt, constant-time verification).
+- Add a 15-second duplicate Quick Assist launch guard and clearer screen-sharing, keyboard/mouse control, and disconnect guidance.
+- Fix GDI+ `Font` disposal in `Support` and `LocalHelp`, `CancellationTokenSource` disposal race in `CancelRequest`, and COM `SAPI.SpVoice` release on exit.
+- Expand `--self-test` coverage to 14 checks (including DPAPI/PBKDF2 profile store and duplicate launch guard).
+
 ## v0.6.0-preview.1
 
 - Expand local reminder durations to 10m, 15m, 30m, 1h, 2h, 6h, 12h, 24h, 25h, 48h, and custom minutes (1–10080).
