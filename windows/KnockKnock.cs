@@ -6,7 +6,7 @@ using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
-[assembly: AssemblyVersion("0.5.0.0")]
+[assembly: AssemblyVersion("0.6.0.0")]
 [assembly: AssemblyProduct("Knock Knock")]
 [assembly: AssemblyDescription("Attended support companion for Microsoft Quick Assist")]
 
@@ -35,7 +35,7 @@ internal sealed class Support : Form
     DateTime? startedUtc;
     DateTime? deadline;
     bool reminderPaused;
-    bool allowExit;
+    bool reminderDue;
     bool trayNotified;
 
     static ComboBox Choices(string name, params string[] items)
@@ -65,24 +65,24 @@ internal sealed class Support : Form
         return String.Format("{0:00}:{1:00}:{2:00} left", (int)left.TotalHours, left.Minutes, left.Seconds);
     }
 
-    internal static string TimeZoneLabel(TimeZoneInfo tz)
+    internal static string TimeZoneLabel(TimeZoneInfo tz, DateTime utc)
     {
-        var offset = tz.BaseUtcOffset;
+        var offset = tz.GetUtcOffset(utc);
         string sign = offset < TimeSpan.Zero ? "-" : "+";
         var abs = offset.Duration();
-        return String.Format("{0} (UTC{1}{2:00}:{3:00})", tz.StandardName, sign, (int)abs.TotalHours, abs.Minutes);
+        return String.Format("{0} (UTC{1}{2:00}:{3:00})", tz.IsDaylightSavingTime(utc) ? tz.DaylightName : tz.StandardName, sign, (int)abs.TotalHours, abs.Minutes);
     }
 
     internal static string FormatReminderSummary(DateTime? startUtc, DateTime? endUtc, DateTime nowUtc, bool paused, TimeZoneInfo tz)
     {
-        string tzText = TimeZoneLabel(tz);
+        string tzText = TimeZoneLabel(tz, nowUtc);
         if (!endUtc.HasValue)
             return "Reminder status: Inactive\r\nTimezone: " + tzText;
         DateTime startLocal = TimeZoneInfo.ConvertTimeFromUtc(DateTime.SpecifyKind(startUtc ?? endUtc.Value, DateTimeKind.Utc), tz);
         DateTime endLocal = TimeZoneInfo.ConvertTimeFromUtc(DateTime.SpecifyKind(endUtc.Value, DateTimeKind.Utc), tz);
         bool expired = endUtc.Value <= nowUtc;
         string state = expired ? "Due (expired)" : (paused ? "Paused" : "Active");
-        string rem = expired ? "Reminder due" : Remaining(endUtc.Value, nowUtc);
+        string rem = expired ? "Reminder due" : paused ? "Alert muted, end time unchanged" : Remaining(endUtc.Value, nowUtc);
         return String.Format("Reminder status: {0}  ·  {1}\r\nStart: {2:yyyy-MM-dd HH:mm:ss}  |  End: {3:yyyy-MM-dd HH:mm:ss}\r\nTimezone: {4}",
             state, rem, startLocal, endLocal, tzText);
     }
@@ -205,6 +205,7 @@ internal sealed class Support : Form
 
     void ResetReminder()
     {
+        reminderDue = false;
         startedUtc = null;
         deadline = null;
         reminderPaused = false;
@@ -221,12 +222,18 @@ internal sealed class Support : Form
     {
         if (!deadline.HasValue) return;
         var now = DateTime.UtcNow;
-        clock.Text = FormatReminderSummary(startedUtc, deadline, now, reminderPaused, TimeZoneInfo.Local);
-        if (now < deadline.Value) return;
+        if (now < deadline.Value) {
+            if (!reminderPaused) clock.Text = FormatReminderSummary(startedUtc, deadline, now, false, TimeZoneInfo.Local);
+            return;
+        }
+        bool muted = reminderPaused;
         var endedStart = startedUtc;
         var endedDeadline = deadline;
         ResetReminder();
         clock.Text = FormatReminderSummary(endedStart, endedDeadline, now, false, TimeZoneInfo.Local);
+        reminderDue = true;
+        if (muted) return;
+        if (!Visible) RestoreFromTray();
         MessageBox.Show(this, "Time is up. Select Leave in Quick Assist to end sharing. This reminder cannot disconnect anyone.", Text, MessageBoxButtons.OK, MessageBoxIcon.Information);
     }
 
@@ -237,7 +244,6 @@ internal sealed class Support : Form
         if (now >= deadline.Value) { Tick(); return; }
         reminderPaused = !reminderPaused;
         if (reminderPaused) {
-            timer.Stop();
             pauseReminder.Text = "Resume reminder";
         } else {
             timer.Start();
@@ -353,6 +359,7 @@ internal sealed class Support : Form
         start.Click += delegate {
             if (deadline.HasValue) { ResetReminder(); return; }
             var now = DateTime.UtcNow;
+            reminderDue = false;
             startedUtc = now;
             deadline = now.AddMinutes(SelectedMinutes());
             reminderPaused = false;
@@ -403,12 +410,12 @@ internal sealed class Support : Form
                 ShowInTaskbar = false;
                 if (!trayNotified) {
                     trayNotified = true;
-                    tray.ShowBalloonTip(2500, "Knock Knock", "Running in the system tray. Click the icon to reopen.", ToolTipIcon.Info);
+                    tray.ShowBalloonTip(2500, "Knock Knock", "Running in the system tray. Double-click the icon to reopen.", ToolTipIcon.Info);
                 }
             }
         };
         FormClosing += delegate(object sender, FormClosingEventArgs e) {
-            if (deadline.HasValue && !allowExit && e.CloseReason == CloseReason.UserClosing)
+            if (deadline.HasValue && e.CloseReason == CloseReason.UserClosing)
                 e.Cancel = MessageBox.Show(this, "Cancel this reminder and exit? Quick Assist will stay open.", Text,
                     MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes;
         };
@@ -436,16 +443,16 @@ internal sealed class Support : Form
         var statusItem = new ToolStripMenuItem("Reminder: Inactive") { Enabled = false };
         var exitItem = new ToolStripMenuItem("Exit");
         openItem.Click += delegate { RestoreFromTray(); };
-        exitItem.Click += delegate { allowExit = true; Close(); };
+        exitItem.Click += delegate { RestoreFromTray(); Close(); };
         menu.Opening += delegate {
             statusItem.Text = deadline.HasValue
                 ? (reminderPaused ? "Reminder: Paused" : "Reminder: " + Remaining(deadline.Value, DateTime.UtcNow))
-                : "Reminder: Inactive";
+                : (reminderDue ? "Reminder: Due" : "Reminder: Inactive");
         };
         menu.Items.AddRange(new ToolStripItem[] { openItem, statusItem, new ToolStripSeparator(), exitItem });
         tray.ContextMenuStrip = menu;
         tray.DoubleClick += delegate { RestoreFromTray(); };
-        tray.Visible = true;
+        minimizeToTray.CheckedChanged += delegate { tray.Visible = minimizeToTray.Checked; };
     }
 
     void RestoreFromTray()
@@ -515,6 +522,13 @@ internal sealed class Support : Form
                 if (!window.reminderPaused || !window.clock.Text.Contains("Paused")) return 11;
                 window.TogglePauseReminder();
                 if (window.reminderPaused || !window.clock.Text.Contains("Active")) return 11;
+                window.TogglePauseReminder();
+                if (!window.timer.Enabled || window.deadline != t0.AddMinutes(10)) return 12;
+                window.deadline = DateTime.UtcNow.AddSeconds(-1);
+                window.Tick();
+                var afterExpiry = window.deadline;
+                if (!window.reminderDue || afterExpiry.HasValue || window.timer.Enabled ||
+                    !window.clock.Text.Contains("Due (expired)") || window.tray.Visible) return 12;
                 window.ResetReminder();
                 return 0;
             }
