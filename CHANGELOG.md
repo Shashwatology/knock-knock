@@ -1,5 +1,12 @@
 # Release notes
 
+## v0.8.0-preview.1
+
+- Enforce full OIDC ID token validation in `OidcClient`: HTTPS `jwks_uri` discovery, strict `RS256` algorithm restriction, `RSACryptoServiceProvider` signature verification, JWKS key rotation refresh, `iss`, `aud`/`azp`, mandatory `sub` (removed `authenticated-user` fallback), mandatory `nonce`, `exp`/`nbf`/`iat` clock-skew bounds, and single-use callback state validation.
+- Add 30-case `AuthTests` suite using in-memory 2048-bit RSA keys and synthetic tokens.
+- Rename attended support roles to **Receive Assistance** and **Provide Assistance** with explicit honest session state labels.
+- Add [remote SDK comparison](docs/remote-sdk-comparison.md) and [physical two-laptop acceptance matrix](docs/physical-acceptance-matrix.md).
+
 ## v0.7.0-preview.1
 
 - Add dedicated `SupportReview` permission review modal with Quick Assist registry availability detection, role/screen/input/audio separation, and Cancel default.

@@ -53,7 +53,7 @@ Report OS versions, whether networks differed, steps and outcomes only. Never po
 From the repository root in Windows PowerShell with .NET Framework 4.8 installed, run the following.
 
 ```powershell
-& "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /codepage:65001 /target:winexe /platform:anycpu /optimize+ /out:KnockKnock.exe /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Net.Http.dll /reference:System.Web.Extensions.dll /reference:System.Security.dll /reference:Microsoft.CSharp.dll windows\KnockKnock.cs windows\LocalHelp.cs windows\ModelChecks.cs windows\Answers.cs windows\ProfileStore.cs windows\OidcClient.cs windows\SupportReview.cs /resource:assets\knock-knock.png,brand.png
+& "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /codepage:65001 /target:winexe /platform:anycpu /optimize+ /out:KnockKnock.exe /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Net.Http.dll /reference:System.Web.Extensions.dll /reference:System.Security.dll /reference:Microsoft.CSharp.dll windows\KnockKnock.cs windows\LocalHelp.cs windows\ModelChecks.cs windows\Answers.cs windows\ProfileStore.cs windows\OidcClient.cs windows\SupportReview.cs windows\AuthTests.cs /resource:assets\knock-knock.png,brand.png
 if ($LASTEXITCODE -ne 0) { throw "Compilation failed" }
 $test = Start-Process .\KnockKnock.exe -ArgumentList '--self-test' -PassThru -Wait
 if ($test.ExitCode -ne 0) { throw "Self-test failed" }
