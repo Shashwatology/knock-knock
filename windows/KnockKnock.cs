@@ -18,6 +18,12 @@ internal sealed class Support : Form
     string signedInUser;
     DateTime? lastLaunchUtc;
     bool signingInOidc;
+    AuthState authState = AuthState.Initializing;
+    System.Threading.CancellationTokenSource oidcLoginCts;
+    Button testOidcSignInBtn, testOidcCancelBtn, testOidcSignOutBtn;
+    Label testOidcStatus;
+    Action<AuthState, string> testUpdateOidcUi;
+    string oidcSessionPath = OidcClient.DefaultSessionPath();
     internal static readonly int[] Minutes = { 10, 15, 30, 60, 120, 360, 720, 1440, 1500, 2880, 0 };
     readonly ComboBox role = Choices("Assistance role", "Receive Assistance (Get help)", "Provide Assistance (Give help)");
     readonly ComboBox duration = Choices("Reminder duration",
@@ -204,6 +210,45 @@ internal sealed class Support : Form
         footer.Text = "No microphone or camera capture in Knock Knock.";
     }
 
+    bool CheckAuthUiRecovery()
+    {
+        int prevTab = sections.SelectedIndex;
+        sections.SelectedIndex = 3;
+        Application.DoEvents();
+        try {
+            if (authState != AuthState.SignedOut || !testOidcSignInBtn.Enabled || testOidcCancelBtn.Enabled) return false;
+            using (var cts1 = new System.Threading.CancellationTokenSource()) {
+                oidcLoginCts = cts1;
+                signingInOidc = true;
+                testUpdateOidcUi(AuthState.WaitingForBrowser, "Waiting…");
+                if (testOidcSignInBtn.Enabled || !testOidcCancelBtn.Enabled || !testOidcSignOutBtn.Enabled) return false;
+                testOidcSignInBtn.PerformClick();
+                if (authState != AuthState.WaitingForBrowser) return false;
+                testOidcCancelBtn.PerformClick();
+                if (!cts1.IsCancellationRequested) return false;
+                signingInOidc = false;
+                oidcLoginCts = null;
+            }
+            testUpdateOidcUi(AuthState.Cancelled, "Sign-in cancelled.");
+            if (authState != AuthState.Cancelled || !testOidcSignInBtn.Enabled || testOidcCancelBtn.Enabled) return false;
+
+            // Logout during active login attempt cancels token and returns cleanly to SignedOut.
+            using (var cts2 = new System.Threading.CancellationTokenSource()) {
+                oidcLoginCts = cts2;
+                signingInOidc = true;
+                testUpdateOidcUi(AuthState.WaitingForBrowser, "Waiting…");
+                testOidcSignOutBtn.PerformClick();
+                if (!cts2.IsCancellationRequested || authState != AuthState.SignedOut) return false;
+                signingInOidc = false;
+                oidcLoginCts = null;
+            }
+            testUpdateOidcUi(AuthState.SignedOut, "Signed out.");
+            return authState == AuthState.SignedOut && testOidcSignInBtn.Enabled && !testOidcCancelBtn.Enabled;
+        } finally {
+            sections.SelectedIndex = prevTab;
+        }
+    }
+
     bool CheckHandoff()
     {
         int launches = 0;
@@ -325,8 +370,9 @@ internal sealed class Support : Form
         return base.ProcessCmdKey(ref msg, keyData);
     }
 
-    internal Support()
+    internal Support(string customOidcPath = null)
     {
+        if (!String.IsNullOrEmpty(customOidcPath)) oidcSessionPath = customOidcPath;
         Text = "Knock Knock  |  Windows preview";
         Font = baseFont;
         AutoScaleMode = AutoScaleMode.Font;
@@ -495,43 +541,68 @@ internal sealed class Support : Form
             signInBtn, signOutBtn, deleteProfileBtn,
             Heading("OIDC / PKCE sign-in (optional)")
         });
-        var oidcStatus = TextLine("", 48);
+        var oidcStatus = TextLine("", 72);
         var issuerBox = new TextBox { Width = 340, MaxLength = 256, AccessibleName = "OIDC Issuer HTTPS URL" };
         var clientIdBox = new TextBox { Width = 280, MaxLength = 128, AccessibleName = "OIDC public Client ID" };
         var oidcSignInBtn = ActionButton("Sign in with browser (PKCE)");
+        var oidcCancelBtn = ActionButton("Cancel sign-in");
+        var oidcSwitchBtn = ActionButton("Switch account");
         var oidcSignOutBtn = ActionButton("Sign out OIDC");
+        oidcCancelBtn.BackColor = Color.White;
+        oidcSwitchBtn.BackColor = Color.White;
         oidcSignOutBtn.BackColor = Color.White;
-        string oidcPath = OidcClient.DefaultSessionPath();
-        Action refreshOidc = delegate {
+        oidcCancelBtn.Enabled = false;
+        string oidcPath = oidcSessionPath;
+        Action<AuthState, string> updateOidcUi = delegate(AuthState state, string detail) {
+            authState = state;
             var sess = OidcClient.LoadSession(oidcPath);
-            if (sess == null) {
-                oidcStatus.Text = "OIDC status: Not signed in. Configure an HTTPS OIDC Issuer and public Client ID (PKCE, no client secret).";
-                oidcSignOutBtn.Enabled = false;
-            } else if (sess.IsExpired(DateTime.UtcNow)) {
-                OidcClient.ClearSession(oidcPath);
-                oidcStatus.Text = "OIDC status: Previous session expired and was cleared. Sign in again.";
-                oidcSignOutBtn.Enabled = false;
+            if (state == AuthState.Authenticated && sess != null) {
+                string name = !String.IsNullOrEmpty(sess.DisplayName) ? sess.DisplayName : sess.Subject;
+                string acct = !String.IsNullOrEmpty(sess.Email) ? sess.Email : sess.Subject;
+                DateTime expUtc;
+                string expText = DateTime.TryParse(sess.ExpiresAtUtc, null, System.Globalization.DateTimeStyles.RoundtripKind, out expUtc)
+                    ? expUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss") + " local (" + expUtc.ToUniversalTime().ToString("HH:mm:ss") + " UTC)"
+                    : sess.ExpiresAtUtc;
+                oidcStatus.Text = "State: Authenticated  |  Account: " + name + " (" + acct + ")\r\nProvider: " + sess.Issuer + "\r\nExpires: " + expText + "  (Does not authorize remote access)";
             } else {
-                string who = !String.IsNullOrEmpty(sess.Email) ? sess.Email : sess.Subject;
-                oidcStatus.Text = "OIDC signed in: " + who + " (expires " + sess.ExpiresAtUtc + "). Does not grant remote access.";
-                oidcSignOutBtn.Enabled = true;
+                oidcStatus.Text = "State: " + state + "  ·  " + detail;
+            }
+            bool busy = state == AuthState.DiscoveringProvider || state == AuthState.WaitingForBrowser || state == AuthState.ValidatingIdentity || state == AuthState.SigningOut;
+            oidcSignInBtn.Enabled = !busy;
+            oidcSwitchBtn.Enabled = !busy;
+            oidcCancelBtn.Enabled = busy;
+            oidcSignOutBtn.Enabled = busy || (sess != null && state != AuthState.SignedOut);
+        };
+        Action refreshOidc = delegate {
+            authState = AuthState.Initializing;
+            var sess = OidcClient.LoadSession(oidcPath);
+            var resolved = OidcClient.ResolveRestoredState(sess, issuerBox.Text.Trim(), clientIdBox.Text.Trim(), DateTime.UtcNow);
+            if (resolved == AuthState.Expired) {
+                OidcClient.ClearSession(oidcPath);
+                updateOidcUi(AuthState.Expired, "Previous session expired and was cleared. Reauthenticate to continue.");
+            } else if (resolved == AuthState.SignedOut) {
+                if (sess != null) OidcClient.ClearSession(oidcPath);
+                updateOidcUi(AuthState.SignedOut, "Configure an HTTPS OIDC Issuer and public Client ID (PKCE, no client secret).");
+            } else {
+                updateOidcUi(AuthState.Authenticated, "");
             }
         };
-        oidcSignInBtn.Click += async delegate {
+        Func<bool, System.Threading.Tasks.Task> startOidcFlow = async delegate(bool switchAccount) {
             if (signingInOidc) return;
             string issuer = issuerBox.Text.Trim();
             string cid = clientIdBox.Text.Trim();
             if (!OidcClient.IsValidHttpsUrl(issuer) || String.IsNullOrWhiteSpace(cid)) {
-                oidcStatus.Text = "OIDC not configured: enter a valid HTTPS Issuer URL and public Client ID.";
+                updateOidcUi(AuthState.Failed, "Missing/invalid configuration: enter an HTTPS Issuer URL and public Client ID.");
                 return;
             }
             signingInOidc = true;
-            oidcSignInBtn.Enabled = false;
-            oidcStatus.Text = "Discovering OIDC metadata and waiting for browser sign-in…";
+            if (switchAccount) OidcClient.ClearSession(oidcPath);
+            var flowCts = new System.Threading.CancellationTokenSource();
+            oidcLoginCts = flowCts;
             try {
-                using (var http = OidcClient.CreateHttpClient())
-                using (var cts = new System.Threading.CancellationTokenSource(TimeSpan.FromSeconds(120))) {
-                    var meta = await OidcClient.DiscoverAsync(http, issuer, cts.Token);
+                updateOidcUi(AuthState.DiscoveringProvider, "Discovering OpenID Connect metadata…");
+                using (var http = OidcClient.CreateHttpClient()) {
+                    var meta = await OidcClient.DiscoverAsync(http, issuer, flowCts.Token);
                     using (var listener = new System.Net.HttpListener()) {
                         int port;
                         var sock = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
@@ -546,9 +617,10 @@ internal sealed class Support : Form
                         string nonce = OidcClient.RandomToken(24);
                         string verifier = OidcClient.RandomToken(32);
                         string challenge = OidcClient.ComputeCodeChallenge(verifier);
-                        string authUrl = OidcClient.BuildAuthorizationUrl(meta.AuthorizationEndpoint, cid, redirectUri, state, nonce, challenge);
+                        string authUrl = OidcClient.BuildAuthorizationUrl(meta.AuthorizationEndpoint, cid, redirectUri, state, nonce, challenge, switchAccount);
+                        updateOidcUi(AuthState.WaitingForBrowser, "Waiting up to 120s for browser sign-in…");
                         Process.Start(new ProcessStartInfo(authUrl) { UseShellExecute = true });
-                        var ctx = await listener.GetContextAsync();
+                        var ctx = await OidcClient.WaitForCallbackAsync(listener, flowCts.Token, 120000);
                         string rawCode = ctx.Request.QueryString["code"];
                         string retState = ctx.Request.QueryString["state"];
                         string err = ctx.Request.QueryString["error"];
@@ -556,31 +628,59 @@ internal sealed class Support : Form
                         ctx.Response.ContentLength64 = html.Length;
                         await ctx.Response.OutputStream.WriteAsync(html, 0, html.Length);
                         ctx.Response.Close();
+                        updateOidcUi(AuthState.ValidatingIdentity, "Validating RS256 ID token signature and claims…");
                         bool consumed = false;
                         string code = OidcClient.ValidateCallback(rawCode, retState, err, state, ref consumed);
-                        var sess = await OidcClient.ExchangeCodeAsync(http, meta, cid, code, redirectUri, verifier, nonce, DateTime.UtcNow, cts.Token);
+                        var sess = await OidcClient.ExchangeCodeAsync(http, meta, cid, code, redirectUri, verifier, nonce, DateTime.UtcNow, flowCts.Token);
                         OidcClient.SaveSession(oidcPath, sess);
-                        refreshOidc();
+                        updateOidcUi(AuthState.Authenticated, "");
                     }
                 }
+            } catch (OidcValidationException ex) {
+                AuthState next = ex.Reason == OidcFailureReason.Cancelled ? AuthState.Cancelled
+                    : (ex.Reason == OidcFailureReason.TokenExpired ? AuthState.Expired : AuthState.Failed);
+                updateOidcUi(next, OidcClient.RedactSecrets(ex.Message));
+            } catch (OperationCanceledException) {
+                updateOidcUi(AuthState.Cancelled, "Sign-in cancelled.");
             } catch (Exception ex) {
-                oidcStatus.Text = "OIDC error: " + OidcClient.RedactSecrets(ex.Message);
+                updateOidcUi(AuthState.Failed, OidcClient.RedactSecrets(ex.Message));
             } finally {
                 signingInOidc = false;
-                if (!IsDisposed) oidcSignInBtn.Enabled = true;
+                if (oidcLoginCts == flowCts) oidcLoginCts = null;
+                flowCts.Dispose();
+            }
+        };
+        oidcSignInBtn.Click += async delegate { await startOidcFlow(false); };
+        oidcSwitchBtn.Click += async delegate { await startOidcFlow(true); };
+        oidcCancelBtn.Click += delegate {
+            if (oidcLoginCts != null) {
+                try { oidcLoginCts.Cancel(); }
+                catch (ObjectDisposedException) {}
             }
         };
         oidcSignOutBtn.Click += delegate {
+            updateOidcUi(AuthState.SigningOut, "Clearing local OIDC session…");
+            if (oidcLoginCts != null) {
+                try { oidcLoginCts.Cancel(); }
+                catch (ObjectDisposedException) {}
+            }
             OidcClient.ClearSession(oidcPath);
-            refreshOidc();
+            updateOidcUi(AuthState.SignedOut, "Signed out. Local OIDC session cache cleared.");
         };
+        issuerBox.TextChanged += delegate { if (!signingInOidc) refreshOidc(); };
+        clientIdBox.TextChanged += delegate { if (!signingInOidc) refreshOidc(); };
         refreshOidc();
+        testOidcSignInBtn = oidcSignInBtn;
+        testOidcCancelBtn = oidcCancelBtn;
+        testOidcSignOutBtn = oidcSignOutBtn;
+        testOidcStatus = oidcStatus;
+        testUpdateOidcUi = updateOidcUi;
         secPage.Controls.AddRange(new Control[] {
-            TextLine("Connect an external OpenID Connect provider (e.g. Microsoft Entra ID) using OAuth 2.0 Authorization Code + PKCE. No client secret is embedded.", 64),
+            TextLine("Connect an external OpenID Connect provider (e.g. Microsoft Entra ID, Google, Keycloak, Auth0) using OAuth 2.0 Authorization Code + PKCE. No client secret is embedded.", 64),
             oidcStatus,
             new Label { Text = "OIDC Issuer (HTTPS)", AutoSize = true }, issuerBox,
             new Label { Text = "Public Client ID", AutoSize = true }, clientIdBox,
-            oidcSignInBtn, oidcSignOutBtn
+            oidcSignInBtn, oidcCancelBtn, oidcSwitchBtn, oidcSignOutBtn
         });
         panel.Controls.AddRange(new Control[] {
             Heading("Attended support"), network, qaStatus, role, steps, launch,
@@ -604,6 +704,10 @@ internal sealed class Support : Form
             if (deadline.HasValue && e.CloseReason == CloseReason.UserClosing)
                 e.Cancel = MessageBox.Show(this, "Cancel this reminder and exit? Quick Assist will stay open.", Text,
                     MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes;
+            if (!e.Cancel && oidcLoginCts != null) {
+                try { oidcLoginCts.Cancel(); }
+                catch (ObjectDisposedException) {}
+            }
         };
         clock.Text = FormatReminderSummary(null, null, DateTime.UtcNow, false, TimeZoneInfo.Local);
         UpdateQuickAssistStatus();
@@ -669,8 +773,14 @@ internal sealed class Support : Form
     {
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
-        using (var window = new Support()) {
-            if (args.Length == 1 && args[0] == "--self-test") {
+        bool selfTest = args.Length >= 1 && args[0] == "--self-test";
+        string reportPath = (args.Length == 3 && args[1] == "--test-report") ? args[2] : null;
+        string isolatedCache = selfTest
+            ? System.IO.Path.Combine(System.IO.Path.GetTempPath(), "kk-ui-oidc-" + Guid.NewGuid().ToString("N") + ".dpapi")
+            : null;
+        try {
+        using (var window = new Support(isolatedCache)) {
+            if (selfTest) {
                 var now = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
                 string[] expected = { "00:10", "00:15", "00:30", "01:00", "02:00", "06:00", "12:00", "24:00", "25:00", "48:00" };
                 if (window.duration.Items.Count != expected.Length + 1 || Minutes.Length != expected.Length + 1) return 1;
@@ -723,13 +833,18 @@ internal sealed class Support : Form
                 var launchTime = DateTime.UtcNow;
                 if (!IsDuplicateLaunchWindow(launchTime, launchTime.AddSeconds(5)) ||
                     IsDuplicateLaunchWindow(launchTime, launchTime.AddSeconds(20))) return 14;
-                if (!AuthTests.RunAll()) return 15;
+                if (!AuthTests.RunAll(reportPath)) return 15;
                 using (var review = new SupportReview("Receive Assistance", false, true)) {
                     if (review.CancelButton == null || !review.Controls[0].Controls[1].Text.Contains("WARNING")) return 16;
                 }
+                if (!window.CheckAuthUiRecovery()) return 17;
                 return 0;
             }
             Application.Run(window);
+        }
+        } finally {
+            if (!String.IsNullOrEmpty(isolatedCache) && System.IO.File.Exists(isolatedCache))
+                System.IO.File.Delete(isolatedCache);
         }
         return 0;
     }
