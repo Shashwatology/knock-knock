@@ -6,14 +6,34 @@ using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
-[assembly: AssemblyVersion("0.6.0.0")]
+[assembly: AssemblyVersion("0.8.0.0")]
 [assembly: AssemblyProduct("Knock Knock")]
 [assembly: AssemblyDescription("Attended support companion for Microsoft Quick Assist")]
 
 internal sealed class Support : Form
 {
+    readonly Font baseFont = new Font("Segoe UI", 10);
+    readonly Font headingFont = new Font("Segoe UI", 16, FontStyle.Bold);
+    readonly ProfileStore profiles = new ProfileStore(ProfileStore.DefaultPath());
+    string signedInUser;
+    DateTime? lastLaunchUtc;
+    bool signingInOidc;
+    AuthState authState = AuthState.Initializing;
+    System.Threading.CancellationTokenSource oidcLoginCts;
+    Button testOidcSignInBtn, testOidcCancelBtn, testOidcSignOutBtn, testOidcApplyBtn;
+    TextBox testIssuerBox, testClientIdBox;
+    Label testOidcStatus;
+    Action<AuthState, string> testUpdateOidcUi;
+    Action<DateTime> testCheckAuthExpiry;
+    string oidcSessionPath = OidcClient.DefaultSessionPath();
+    string oidcProviderPath = OidcClient.DefaultProviderPath();
+    readonly Timer authTimer = new Timer { Interval = 1000 };
+    OidcSession activeSession;
+    string confirmedIssuer = "";
+    string confirmedClientId = "";
+    Microsoft.Win32.PowerModeChangedEventHandler powerHandler;
     internal static readonly int[] Minutes = { 10, 15, 30, 60, 120, 360, 720, 1440, 1500, 2880, 0 };
-    readonly ComboBox role = Choices("Your role", "Get help", "Give help");
+    readonly ComboBox role = Choices("Assistance role", "Receive Assistance (Get help)", "Provide Assistance (Give help)");
     readonly ComboBox duration = Choices("Reminder duration",
         "10 min", "15 min", "30 min", "1 hour", "2 hours", "6 hours",
         "12 hours", "24 hours", "25 hours", "48 hours", "Custom (minutes)");
@@ -22,6 +42,7 @@ internal sealed class Support : Form
         Width = 110, Visible = false
     };
     readonly Label steps = TextLine("", 78);
+    readonly Label qaStatus = TextLine("", 32);
     readonly Label clock = TextLine("Reminder status: Inactive", 72);
     readonly Label network = TextLine("", 32);
     readonly Button start = ActionButton("Start reminder");
@@ -97,8 +118,13 @@ internal sealed class Support : Form
     void Instructions()
     {
         steps.Text = role.SelectedIndex == 0
-            ? "Get a code from a helper you trust. Enter it only in Quick Assist. Check the helper before allowing screen sharing. Keyboard and mouse control require separate approval."
-            : "In Quick Assist, choose Help someone and sign in. Give the code directly to the owner. Wait for approval. Request control only if needed.";
+            ? "1) Get a code from a helper you trust and enter it only in Quick Assist.\r\n2) Screen sharing and keyboard/mouse control require separate approvals.\r\n3) Audio/Mic: Knock Knock never captures mic or camera. Click Leave in Quick Assist to disconnect."
+            : "1) In Quick Assist, choose Help someone and sign in.\r\n2) Share the code directly with the owner and wait for explicit screen-sharing approval.\r\n3) Request keyboard/mouse control only if needed. Either person can end the session anytime.";
+    }
+
+    internal static bool IsDuplicateLaunchWindow(DateTime? lastUtc, DateTime nowUtc)
+    {
+        return lastUtc.HasValue && (nowUtc - lastUtc.Value).TotalSeconds < 15;
     }
 
     void UpdateNetwork()
@@ -117,16 +143,28 @@ internal sealed class Support : Form
     readonly Label footer = TextLine("No microphone or camera capture in Knock Knock.", 46);
     bool reviewing;
 
+    internal static bool IsQuickAssistAvailable()
+    {
+        try {
+            using (var key = Microsoft.Win32.Registry.ClassesRoot.OpenSubKey("ms-quick-assist")) {
+                return key != null;
+            }
+        } catch (Exception) { return false; }
+    }
+
+    void UpdateQuickAssistStatus()
+    {
+        qaStatus.Text = IsQuickAssistAvailable()
+            ? "Quick Assist: Registered on this Windows PC (ms-quick-assist://)."
+            : "Quick Assist: Not detected in registry. Install from Microsoft Store or press Ctrl + Windows + Q.";
+    }
+
     bool ConfirmLaunch()
     {
-        string action = role.SelectedIndex == 0
-            ? "Get help only from someone you trust. Check the helper in Quick Assist. You can decline control even after sharing your screen."
-            : "Give help only when invited. The other person decides whether to share and whether to grant control.";
-        return MessageBox.Show(this, action +
-            "\n\nKnock Knock will close your local AI window and discard its text. Close other sensitive windows yourself." +
-            "\n\nOpen Quick Assist once? This does not approve screen sharing.",
-            "Review support request", MessageBoxButtons.YesNo, MessageBoxIcon.Question,
-            MessageBoxDefaultButton.Button2) == DialogResult.Yes;
+        bool dup = IsDuplicateLaunchWindow(lastLaunchUtc, DateTime.UtcNow);
+        using (var review = new SupportReview(role.Text, IsQuickAssistAvailable(), dup)) {
+            return review.ShowDialog(this) == DialogResult.OK;
+        }
     }
 
     static bool RequestLaunch()
@@ -143,21 +181,27 @@ internal sealed class Support : Form
         if (reviewing) return;
         reviewing = true;
         launch.Enabled = false;
+        notice.Text = "Awaiting local confirmation…";
         try {
-            if (!confirm()) return;
+            if (!confirm()) {
+                notice.Text = "Cancelled. No external application was launched.";
+                return;
+            }
             help.Enabled = false;
             finish.Visible = true;
             footer.Text = "Local AI paused in this window. To end sharing, choose Leave in Quick Assist.";
             if (questions != null && !questions.IsDisposed) {
                 questions.Close();
                 if (!questions.IsDisposed) {
-                    notice.Text = "Could not close local questions. Quick Assist was not opened.";
+                    notice.Text = "Cancelled: could not close local questions. Quick Assist was not opened.";
                     return;
                 }
             }
             questions = null;
-            notice.Text = open()
-                ? "Launch requested. Check Quick Assist for the actual connection and approval status. Choose Leave there to end sharing."
+            bool launched = open();
+            if (launched) lastLaunchUtc = DateTime.UtcNow;
+            notice.Text = launched
+                ? "External assistance application launched (session status unavailable). Check Quick Assist for approval and click Leave there to disconnect."
                 : "Launch failed. Press Ctrl + Windows + Q to open Quick Assist directly, or install it from Microsoft Store. Local AI remains paused until you resume it.";
         } finally {
             reviewing = false;
@@ -172,6 +216,78 @@ internal sealed class Support : Form
         finish.Visible = false;
         notice.Text = "Local AI available. Knock Knock cannot verify Quick Assist session status.";
         footer.Text = "No microphone or camera capture in Knock Knock.";
+    }
+
+    bool CheckAuthUiRecovery()
+    {
+        int prevTab = sections.SelectedIndex;
+        sections.SelectedIndex = 3;
+        Application.DoEvents();
+        try {
+            if (authState != AuthState.SignedOut || !testOidcSignInBtn.Enabled || testOidcCancelBtn.Enabled) return false;
+            using (var cts1 = new System.Threading.CancellationTokenSource()) {
+                oidcLoginCts = cts1;
+                signingInOidc = true;
+                testUpdateOidcUi(AuthState.WaitingForBrowser, "Waiting…");
+                if (testOidcSignInBtn.Enabled || !testOidcCancelBtn.Enabled || !testOidcSignOutBtn.Enabled) return false;
+                testOidcSignInBtn.PerformClick();
+                if (authState != AuthState.WaitingForBrowser) return false;
+                testOidcCancelBtn.PerformClick();
+                if (!cts1.IsCancellationRequested) return false;
+                signingInOidc = false;
+                oidcLoginCts = null;
+            }
+            testUpdateOidcUi(AuthState.Cancelled, "Sign-in cancelled.");
+            if (authState != AuthState.Cancelled || !testOidcSignInBtn.Enabled || testOidcCancelBtn.Enabled) return false;
+
+            // Logout during active login attempt cancels token and returns cleanly to SignedOut.
+            using (var cts2 = new System.Threading.CancellationTokenSource()) {
+                oidcLoginCts = cts2;
+                signingInOidc = true;
+                testUpdateOidcUi(AuthState.WaitingForBrowser, "Waiting…");
+                testOidcSignOutBtn.PerformClick();
+                if (!cts2.IsCancellationRequested || authState != AuthState.SignedOut) return false;
+                signingInOidc = false;
+                oidcLoginCts = null;
+            }
+
+            // Active session expiration while app stays open + non-destructive provider editing + confirmed mismatch invalidation.
+            var liveSess = new OidcSession {
+                Issuer = "https://idp.example.test",
+                ClientId = "kk-client",
+                Subject = "sub-live",
+                DisplayName = "Asha",
+                ExpiresAtUtc = DateTime.UtcNow.AddMinutes(10).ToString("o")
+            };
+            confirmedIssuer = "https://idp.example.test";
+            confirmedClientId = "kk-client";
+            testIssuerBox.Text = confirmedIssuer;
+            testClientIdBox.Text = confirmedClientId;
+            OidcClient.SaveSession(oidcSessionPath, liveSess);
+            activeSession = liveSess;
+            testUpdateOidcUi(AuthState.Authenticated, "");
+            if (authState != AuthState.Authenticated || !authTimer.Enabled) return false;
+
+            // Normal typing in issuerBox does not destroy valid cached session before Apply.
+            testIssuerBox.Text = "https://typing-in-progress.example.test";
+            if (authState != AuthState.Authenticated || OidcClient.LoadSession(oidcSessionPath) == null) return false;
+
+            // Confirming a different provider invalidates incompatible cached session.
+            testOidcApplyBtn.PerformClick();
+            if (authState != AuthState.SignedOut || OidcClient.LoadSession(oidcSessionPath) != null) return false;
+
+            // Active expiration transitions Authenticated -> Expired and removes cache.
+            OidcClient.SaveSession(oidcSessionPath, liveSess);
+            activeSession = liveSess;
+            testUpdateOidcUi(AuthState.Authenticated, "");
+            testCheckAuthExpiry(DateTime.UtcNow.AddMinutes(20));
+            if (authState != AuthState.Expired || OidcClient.LoadSession(oidcSessionPath) != null || authTimer.Enabled) return false;
+
+            testUpdateOidcUi(AuthState.SignedOut, "Signed out.");
+            return authState == AuthState.SignedOut && testOidcSignInBtn.Enabled && !testOidcCancelBtn.Enabled;
+        } finally {
+            sections.SelectedIndex = prevTab;
+        }
     }
 
     bool CheckHandoff()
@@ -278,10 +394,10 @@ internal sealed class Support : Form
         return panel;
     }
 
-    static Label Heading(string title)
+    Label Heading(string title)
     {
         var line = TextLine(title, 50);
-        line.Font = new Font("Segoe UI", 16, FontStyle.Bold);
+        line.Font = headingFont;
         return line;
     }
 
@@ -295,10 +411,12 @@ internal sealed class Support : Form
         return base.ProcessCmdKey(ref msg, keyData);
     }
 
-    internal Support()
+    internal Support(string customOidcPath = null, string customProviderPath = null)
     {
+        if (!String.IsNullOrEmpty(customOidcPath)) oidcSessionPath = customOidcPath;
+        if (!String.IsNullOrEmpty(customProviderPath)) oidcProviderPath = customProviderPath;
         Text = "Knock Knock  |  Windows preview";
-        Font = new Font("Segoe UI", 10);
+        Font = baseFont;
         AutoScaleMode = AutoScaleMode.Font;
         MinimumSize = new Size(560, 530);
         ClientSize = new Size(730, 720);
@@ -329,7 +447,9 @@ internal sealed class Support : Form
         library.Controls.Add(answers);
         var support = new TabPage("Get or give help");
         var tools = new TabPage("Audio & AI");
-        sections.TabPages.AddRange(new [] { support, library, tools });
+        var security = new TabPage("Security & Profile");
+        sections.AccessibleName = "Main sections";
+        sections.TabPages.AddRange(new [] { support, library, tools, security });
         sections.SelectedIndex = 0;
         shell.Controls.Add(header,0,0);
         shell.Controls.Add(sections,0,1);
@@ -396,14 +516,309 @@ internal sealed class Support : Form
             TextLine("Already using Ollama with gemma3:1b? Ask a question and choose whether to hear the answer. For built-in explanations, use Quick Answers.", 88),
             help
         });
+        var secPage = Page(security);
+        var profileStatus = TextLine("", 44);
+        var userBox = new TextBox { Width = 240, MaxLength = 64, AccessibleName = "Operator username" };
+        var passBox = new TextBox { Width = 240, MaxLength = 256, UseSystemPasswordChar = true, AccessibleName = "Local passphrase" };
+        var signInBtn = ActionButton("Sign in / Register");
+        var signOutBtn = ActionButton("Sign out");
+        var deleteProfileBtn = ActionButton("Delete local profile");
+        signOutBtn.BackColor = Color.White;
+        deleteProfileBtn.BackColor = Color.White;
+        Action refreshProfile = delegate {
+            string saved = profiles.RegisteredUsername();
+            if (!String.IsNullOrEmpty(signedInUser)) {
+                profileStatus.Text = "Signed in locally as: " + signedInUser + " (does not authorize remote access).";
+                signOutBtn.Enabled = true;
+            } else if (!String.IsNullOrEmpty(saved)) {
+                profileStatus.Text = "Local profile locked (" + saved + "). Enter passphrase to sign in.";
+                if (String.IsNullOrEmpty(userBox.Text)) userBox.Text = saved;
+                signOutBtn.Enabled = false;
+            } else {
+                profileStatus.Text = "No local operator profile saved. Registration is optional.";
+                signOutBtn.Enabled = false;
+            }
+            deleteProfileBtn.Enabled = profiles.Exists();
+        };
+        signInBtn.Click += delegate {
+            string u = userBox.Text.Trim();
+            string p = passBox.Text;
+            passBox.Clear();
+            if (profiles.Exists()) {
+                if (profiles.Verify(u, p)) {
+                    signedInUser = profiles.RegisteredUsername();
+                    refreshProfile();
+                } else {
+                    profileStatus.Text = "Invalid username or passphrase for local profile.";
+                }
+            } else {
+                if (profiles.Register(u, p)) {
+                    signedInUser = u;
+                    refreshProfile();
+                } else {
+                    profileStatus.Text = "Enter a username (1-64 chars) and passphrase (at least 8 chars).";
+                }
+            }
+        };
+        signOutBtn.Click += delegate {
+            signedInUser = null;
+            passBox.Clear();
+            refreshProfile();
+        };
+        deleteProfileBtn.Click += delegate {
+            if (MessageBox.Show(this, "Delete the local DPAPI-encrypted operator profile from this Windows user account?",
+                "Delete local profile", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+            profiles.Delete();
+            signedInUser = null;
+            passBox.Clear();
+            refreshProfile();
+        };
+        refreshProfile();
+        secPage.Controls.AddRange(new Control[] {
+            Heading("Local operator profile"),
+            TextLine("Protected locally with Windows DPAPI + PBKDF2 (100,000 iterations). Never enter your Windows account password. Signing in does NOT grant remote access.", 76),
+            profileStatus,
+            new Label { Text = "Username", AutoSize = true }, userBox,
+            new Label { Text = "Passphrase (8+ characters)", AutoSize = true }, passBox,
+            signInBtn, signOutBtn, deleteProfileBtn,
+            Heading("OIDC / PKCE sign-in (optional)")
+        });
+        var oidcStatus = TextLine("", 72);
+        var oidcHint = TextLine("", 28);
+        var issuerBox = new TextBox { Width = 340, MaxLength = 256, AccessibleName = "OIDC Issuer HTTPS URL" };
+        var clientIdBox = new TextBox { Width = 280, MaxLength = 128, AccessibleName = "OIDC public Client ID" };
+        var oidcApplyBtn = ActionButton("Apply provider");
+        var oidcSignInBtn = ActionButton("Sign in with browser (PKCE)");
+        var oidcCancelBtn = ActionButton("Cancel sign-in");
+        var oidcSwitchBtn = ActionButton("Switch account");
+        var oidcSignOutBtn = ActionButton("Sign out OIDC");
+        oidcApplyBtn.BackColor = Color.White;
+        oidcCancelBtn.BackColor = Color.White;
+        oidcSwitchBtn.BackColor = Color.White;
+        oidcSignOutBtn.BackColor = Color.White;
+        oidcCancelBtn.Enabled = false;
+        string oidcPath = oidcSessionPath;
+        var savedProv = OidcClient.LoadProviderConfig(oidcProviderPath);
+        if (savedProv != null) {
+            confirmedIssuer = savedProv.Issuer ?? "";
+            confirmedClientId = savedProv.ClientId ?? "";
+            issuerBox.Text = confirmedIssuer;
+            clientIdBox.Text = confirmedClientId;
+        }
+        Action<AuthState, string> updateOidcUi = delegate(AuthState state, string detail) {
+            authState = state;
+            var sess = activeSession ?? OidcClient.LoadSession(oidcPath);
+            if (state == AuthState.Authenticated && sess != null) {
+                activeSession = sess;
+                string name = !String.IsNullOrEmpty(sess.DisplayName) ? sess.DisplayName : sess.Subject;
+                string acct = !String.IsNullOrEmpty(sess.Email) ? sess.Email : sess.Subject;
+                DateTime expUtc;
+                string expText = DateTime.TryParse(sess.ExpiresAtUtc, null, System.Globalization.DateTimeStyles.RoundtripKind, out expUtc)
+                    ? expUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss") + " local (" + expUtc.ToUniversalTime().ToString("HH:mm:ss") + " UTC)"
+                    : sess.ExpiresAtUtc;
+                oidcStatus.Text = "State: Authenticated  |  Account: " + name + " (" + acct + ")\r\nProvider: " + sess.Issuer + "\r\nExpires: " + expText + "  (Does not authorize remote access)";
+                authTimer.Start();
+            } else {
+                if (state != AuthState.DiscoveringProvider && state != AuthState.WaitingForBrowser && state != AuthState.ValidatingIdentity) {
+                    activeSession = null;
+                    authTimer.Stop();
+                }
+                oidcStatus.Text = "State: " + state + "  ·  " + detail;
+            }
+            bool busy = state == AuthState.DiscoveringProvider || state == AuthState.WaitingForBrowser || state == AuthState.ValidatingIdentity || state == AuthState.SigningOut;
+            oidcSignInBtn.Enabled = !busy;
+            oidcSwitchBtn.Enabled = !busy;
+            oidcApplyBtn.Enabled = !busy;
+            oidcCancelBtn.Enabled = busy;
+            oidcSignOutBtn.Enabled = busy || (sess != null && state != AuthState.SignedOut);
+        };
+        Action<DateTime> checkAuthExpiry = delegate(DateTime nowUtc) {
+            if (authState != AuthState.Authenticated) return;
+            var sess = activeSession ?? OidcClient.LoadSession(oidcPath);
+            if (sess == null || sess.IsExpired(nowUtc)) {
+                OidcClient.ClearSession(oidcPath);
+                activeSession = null;
+                updateOidcUi(AuthState.Expired, "Active OIDC session expired. Reauthenticate to continue.");
+            }
+        };
+        authTimer.Tick += delegate { checkAuthExpiry(DateTime.UtcNow); };
+        Action refreshOidc = delegate {
+            authState = AuthState.Initializing;
+            var sess = OidcClient.LoadSession(oidcPath);
+            var resolved = OidcClient.ResolveRestoredState(sess, confirmedIssuer, confirmedClientId, DateTime.UtcNow);
+            if (resolved == AuthState.Expired) {
+                OidcClient.ClearSession(oidcPath);
+                activeSession = null;
+                updateOidcUi(AuthState.Expired, "Previous session expired and was cleared. Reauthenticate to continue.");
+            } else if (resolved == AuthState.SignedOut) {
+                if (sess != null) OidcClient.ClearSession(oidcPath);
+                activeSession = null;
+                updateOidcUi(AuthState.SignedOut, "Configure an HTTPS OIDC Issuer and public Client ID (PKCE, no client secret).");
+            } else {
+                activeSession = sess;
+                updateOidcUi(AuthState.Authenticated, "");
+            }
+        };
+        Action applyProvider = delegate {
+            if (signingInOidc) return;
+            confirmedIssuer = OidcClient.NormalizeIssuer(issuerBox.Text);
+            confirmedClientId = clientIdBox.Text.Trim();
+            OidcClient.SaveProviderConfig(oidcProviderPath, confirmedIssuer, confirmedClientId);
+            oidcHint.Text = "Provider configuration saved.";
+            refreshOidc();
+        };
+        oidcApplyBtn.Click += delegate { applyProvider(); };
+        Func<bool, System.Threading.Tasks.Task> startOidcFlow = async delegate(bool switchAccount) {
+            if (signingInOidc) return;
+            string issuer = OidcClient.NormalizeIssuer(issuerBox.Text);
+            string cid = clientIdBox.Text.Trim();
+            if (!OidcClient.IsValidHttpsUrl(issuer) || String.IsNullOrWhiteSpace(cid)) {
+                updateOidcUi(AuthState.Failed, "Missing/invalid configuration: enter an HTTPS Issuer URL and public Client ID.");
+                return;
+            }
+            if (issuer != confirmedIssuer || cid != confirmedClientId) {
+                confirmedIssuer = issuer;
+                confirmedClientId = cid;
+                OidcClient.SaveProviderConfig(oidcProviderPath, confirmedIssuer, confirmedClientId);
+            }
+            var priorSession = activeSession ?? OidcClient.LoadSession(oidcPath);
+            if (priorSession != null && (OidcClient.NormalizeIssuer(priorSession.Issuer) != issuer || priorSession.ClientId != cid || priorSession.IsExpired(DateTime.UtcNow))) {
+                OidcClient.ClearSession(oidcPath);
+                priorSession = null;
+                activeSession = null;
+            }
+            signingInOidc = true;
+            var flowCts = new System.Threading.CancellationTokenSource();
+            oidcLoginCts = flowCts;
+            try {
+                updateOidcUi(AuthState.DiscoveringProvider, "Discovering OpenID Connect metadata…");
+                using (var http = OidcClient.CreateHttpClient()) {
+                    var meta = await OidcClient.DiscoverAsync(http, issuer, flowCts.Token);
+                    using (var listener = new System.Net.HttpListener()) {
+                        int port;
+                        var sock = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+                        try {
+                            sock.Start();
+                            port = ((System.Net.IPEndPoint)sock.LocalEndpoint).Port;
+                        } finally { sock.Stop(); }
+                        string redirectUri = "http://127.0.0.1:" + port + "/callback/";
+                        listener.Prefixes.Add(redirectUri);
+                        listener.Start();
+                        string state = OidcClient.RandomToken(24);
+                        string nonce = OidcClient.RandomToken(24);
+                        string verifier = OidcClient.RandomToken(32);
+                        string challenge = OidcClient.ComputeCodeChallenge(verifier);
+                        string authUrl = OidcClient.BuildAuthorizationUrl(meta.AuthorizationEndpoint, cid, redirectUri, state, nonce, challenge, switchAccount);
+                        updateOidcUi(AuthState.WaitingForBrowser, "Waiting up to 120s for browser sign-in…");
+                        Process.Start(new ProcessStartInfo(authUrl) { UseShellExecute = true });
+                        var ctx = await OidcClient.WaitForCallbackAsync(listener, flowCts.Token, 120000);
+                        string rawCode = ctx.Request.QueryString["code"];
+                        string retState = ctx.Request.QueryString["state"];
+                        string err = ctx.Request.QueryString["error"];
+                        byte[] html = System.Text.Encoding.UTF8.GetBytes("<html><body><h3>Knock Knock</h3><p>Sign-in response received. You may close this tab.</p></body></html>");
+                        ctx.Response.ContentLength64 = html.Length;
+                        await ctx.Response.OutputStream.WriteAsync(html, 0, html.Length);
+                        ctx.Response.Close();
+                        updateOidcUi(AuthState.ValidatingIdentity, "Validating RS256 ID token signature and claims…");
+                        bool consumed = false;
+                        string code = OidcClient.ValidateCallback(rawCode, retState, err, state, ref consumed);
+                        var sess = await OidcClient.ExchangeCodeAsync(http, meta, cid, code, redirectUri, verifier, nonce, DateTime.UtcNow, flowCts.Token);
+                        OidcClient.SaveSession(oidcPath, sess);
+                        activeSession = sess;
+                        oidcHint.Text = "";
+                        updateOidcUi(AuthState.Authenticated, "");
+                    }
+                }
+            } catch (OidcValidationException ex) {
+                if (switchAccount && priorSession != null && !priorSession.IsExpired(DateTime.UtcNow)) {
+                    activeSession = priorSession;
+                    updateOidcUi(AuthState.Authenticated, "");
+                    oidcHint.Text = "Account switch did not complete (" + ex.Reason + ") — existing session kept.";
+                } else {
+                    if (priorSession != null && priorSession.IsExpired(DateTime.UtcNow)) OidcClient.ClearSession(oidcPath);
+                    AuthState next = ex.Reason == OidcFailureReason.Cancelled ? AuthState.Cancelled
+                        : (ex.Reason == OidcFailureReason.TokenExpired ? AuthState.Expired : AuthState.Failed);
+                    updateOidcUi(next, OidcClient.RedactSecrets(ex.Message));
+                }
+            } catch (OperationCanceledException) {
+                if (switchAccount && priorSession != null && !priorSession.IsExpired(DateTime.UtcNow)) {
+                    activeSession = priorSession;
+                    updateOidcUi(AuthState.Authenticated, "");
+                    oidcHint.Text = "Account switch cancelled — existing session kept.";
+                } else {
+                    updateOidcUi(AuthState.Cancelled, "Sign-in cancelled.");
+                }
+            } catch (Exception ex) {
+                if (switchAccount && priorSession != null && !priorSession.IsExpired(DateTime.UtcNow)) {
+                    activeSession = priorSession;
+                    updateOidcUi(AuthState.Authenticated, "");
+                    oidcHint.Text = "Account switch failed — existing session kept.";
+                } else {
+                    updateOidcUi(AuthState.Failed, OidcClient.RedactSecrets(ex.Message));
+                }
+            } finally {
+                signingInOidc = false;
+                if (oidcLoginCts == flowCts) oidcLoginCts = null;
+                flowCts.Dispose();
+            }
+        };
+        oidcSignInBtn.Click += async delegate { await startOidcFlow(false); };
+        oidcSwitchBtn.Click += async delegate { await startOidcFlow(true); };
+        oidcCancelBtn.Click += delegate {
+            if (oidcLoginCts != null) {
+                try { oidcLoginCts.Cancel(); }
+                catch (ObjectDisposedException) {}
+            }
+        };
+        oidcSignOutBtn.Click += delegate {
+            updateOidcUi(AuthState.SigningOut, "Clearing local OIDC session…");
+            if (oidcLoginCts != null) {
+                try { oidcLoginCts.Cancel(); }
+                catch (ObjectDisposedException) {}
+            }
+            activeSession = null;
+            OidcClient.ClearSession(oidcPath);
+            oidcHint.Text = "";
+            updateOidcUi(AuthState.SignedOut, "Signed out. Local OIDC session cache cleared.");
+        };
+        EventHandler onProviderEdit = delegate {
+            if (signingInOidc) return;
+            bool dirty = OidcClient.NormalizeIssuer(issuerBox.Text) != confirmedIssuer || clientIdBox.Text.Trim() != confirmedClientId;
+            oidcHint.Text = dirty ? "Unsaved provider edit — click Apply provider or Sign in to confirm." : "";
+        };
+        issuerBox.TextChanged += onProviderEdit;
+        clientIdBox.TextChanged += onProviderEdit;
+        refreshOidc();
+        powerHandler = delegate(object s, Microsoft.Win32.PowerModeChangedEventArgs ev) {
+            if (ev.Mode == Microsoft.Win32.PowerModes.Resume && IsHandleCreated && !IsDisposed) {
+                BeginInvoke((Action)delegate { checkAuthExpiry(DateTime.UtcNow); });
+            }
+        };
+        Microsoft.Win32.SystemEvents.PowerModeChanged += powerHandler;
+        testOidcSignInBtn = oidcSignInBtn;
+        testOidcCancelBtn = oidcCancelBtn;
+        testOidcSignOutBtn = oidcSignOutBtn;
+        testOidcApplyBtn = oidcApplyBtn;
+        testIssuerBox = issuerBox;
+        testClientIdBox = clientIdBox;
+        testOidcStatus = oidcStatus;
+        testUpdateOidcUi = updateOidcUi;
+        testCheckAuthExpiry = checkAuthExpiry;
+        secPage.Controls.AddRange(new Control[] {
+            TextLine("Connect an external OpenID Connect provider (e.g. Microsoft Entra ID, Google, Keycloak, Auth0) using OAuth 2.0 Authorization Code + PKCE. No client secret is embedded.", 64),
+            oidcStatus, oidcHint,
+            new Label { Text = "OIDC Issuer (HTTPS)", AutoSize = true }, issuerBox,
+            new Label { Text = "Public Client ID", AutoSize = true }, clientIdBox,
+            oidcApplyBtn, oidcSignInBtn, oidcCancelBtn, oidcSwitchBtn, oidcSignOutBtn
+        });
         panel.Controls.AddRange(new Control[] {
-            Heading("Attended support"), network, role, steps, launch,
+            Heading("Attended support"), network, qaStatus, role, steps, launch,
             notice, finish,
             Heading("Reminder only"), duration, customMinutes, start, pauseReminder, clock,
             TextLine("A reminder cannot grant or end access. Closing Knock Knock cancels the reminder.", 60),
             minimizeToTray
         });
-        Activated += delegate { UpdateNetwork(); };
+        Activated += delegate { UpdateNetwork(); UpdateQuickAssistStatus(); checkAuthExpiry(DateTime.UtcNow); };
         Resize += delegate {
             if (minimizeToTray.Checked && WindowState == FormWindowState.Minimized) {
                 Hide();
@@ -418,8 +833,13 @@ internal sealed class Support : Form
             if (deadline.HasValue && e.CloseReason == CloseReason.UserClosing)
                 e.Cancel = MessageBox.Show(this, "Cancel this reminder and exit? Quick Assist will stay open.", Text,
                     MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes;
+            if (!e.Cancel && oidcLoginCts != null) {
+                try { oidcLoginCts.Cancel(); }
+                catch (ObjectDisposedException) {}
+            }
         };
         clock.Text = FormatReminderSummary(null, null, DateTime.UtcNow, false, TimeZoneInfo.Local);
+        UpdateQuickAssistStatus();
         Instructions();
     }
 
@@ -466,11 +886,18 @@ internal sealed class Support : Form
     protected override void Dispose(bool disposing)
     {
         if (disposing) {
+            if (powerHandler != null) {
+                Microsoft.Win32.SystemEvents.PowerModeChanged -= powerHandler;
+                powerHandler = null;
+            }
+            authTimer.Dispose();
             timer.Dispose();
             tray.Visible = false;
             if (tray.ContextMenuStrip != null) tray.ContextMenuStrip.Dispose();
             tray.Dispose();
             if (trayIcon != null) trayIcon.Dispose();
+            headingFont.Dispose();
+            baseFont.Dispose();
         }
         base.Dispose(disposing);
     }
@@ -480,8 +907,17 @@ internal sealed class Support : Form
     {
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
-        using (var window = new Support()) {
-            if (args.Length == 1 && args[0] == "--self-test") {
+        bool selfTest = args.Length >= 1 && args[0] == "--self-test";
+        string reportPath = (args.Length == 3 && args[1] == "--test-report") ? args[2] : null;
+        string isolatedCache = selfTest
+            ? System.IO.Path.Combine(System.IO.Path.GetTempPath(), "kk-ui-oidc-" + Guid.NewGuid().ToString("N") + ".dpapi")
+            : null;
+        string isolatedProv = selfTest
+            ? System.IO.Path.Combine(System.IO.Path.GetTempPath(), "kk-ui-prov-" + Guid.NewGuid().ToString("N") + ".json")
+            : null;
+        try {
+        using (var window = new Support(isolatedCache, isolatedProv)) {
+            if (selfTest) {
                 var now = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
                 string[] expected = { "00:10", "00:15", "00:30", "01:00", "02:00", "06:00", "12:00", "24:00", "25:00", "48:00" };
                 if (window.duration.Items.Count != expected.Length + 1 || Minutes.Length != expected.Length + 1) return 1;
@@ -530,9 +966,24 @@ internal sealed class Support : Form
                 if (!window.reminderDue || afterExpiry.HasValue || window.timer.Enabled ||
                     !window.clock.Text.Contains("Due (expired)") || window.tray.Visible) return 12;
                 window.ResetReminder();
+                if (!ProfileStore.Check()) return 13;
+                var launchTime = DateTime.UtcNow;
+                if (!IsDuplicateLaunchWindow(launchTime, launchTime.AddSeconds(5)) ||
+                    IsDuplicateLaunchWindow(launchTime, launchTime.AddSeconds(20))) return 14;
+                if (!AuthTests.RunAll(reportPath)) return 15;
+                using (var review = new SupportReview("Receive Assistance", false, true)) {
+                    if (review.CancelButton == null || !review.Controls[0].Controls[1].Text.Contains("WARNING")) return 16;
+                }
+                if (!window.CheckAuthUiRecovery()) return 17;
                 return 0;
             }
             Application.Run(window);
+        }
+        } finally {
+            if (!String.IsNullOrEmpty(isolatedCache) && System.IO.File.Exists(isolatedCache))
+                System.IO.File.Delete(isolatedCache);
+            if (!String.IsNullOrEmpty(isolatedProv) && System.IO.File.Exists(isolatedProv))
+                System.IO.File.Delete(isolatedProv);
         }
         return 0;
     }

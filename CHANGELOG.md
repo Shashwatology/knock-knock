@@ -1,5 +1,22 @@
 # Release notes
 
+## v0.8.0-preview.1
+
+- Enforce full OIDC ID token validation in `OidcClient`: HTTPS `jwks_uri` discovery, strict `RS256` algorithm restriction, `RSACryptoServiceProvider` signature verification, JWKS key rotation refresh, `iss`, `aud`/`azp`, mandatory `sub` (removed `authenticated-user` fallback), mandatory `nonce`, mandatory numeric `iat`, `exp`/`nbf` clock-skew bounds, and single-use callback state validation.
+- Implement explicit `AuthState` lifecycle (`SignedOut` through `SigningOut`), active background expiration timer (`authTimer`) + Windows sleep/resume check (`SystemEvents.PowerModeChanged`), non-destructive provider editing (`Apply provider`), safe account switching (preserving valid sessions on switch cancel/failure), atomic DPAPI cache writes (stripping raw tokens from disk), linked `HttpListener` browser callback timeout/cancellation (`WaitForCallbackAsync`), and UI state recovery.
+- Add 36-case `AuthTests` suite with typed `OidcValidationException` assertions, machine-readable JSON reporting (`--test-report`) validated in CI across 5 consecutive runs, and a real loopback `HttpListener` OIDC IdP integration test (`AUTH-30`).
+- Rename attended support roles to **Receive Assistance** and **Provide Assistance** with explicit honest session state labels.
+- Add [OIDC providers guide](docs/oidc-providers.md), [two-device test guide](docs/two-device-test-guide.md), [test results template](docs/test-results-template.md), [troubleshooting guide](docs/troubleshooting.md), [remote SDK comparison](docs/remote-sdk-comparison.md), and [physical two-laptop acceptance matrix](docs/physical-acceptance-matrix.md).
+
+## v0.7.0-preview.1
+
+- Add dedicated `SupportReview` permission review modal with Quick Assist registry availability detection, role/screen/input/audio separation, and Cancel default.
+- Add optional OpenID Connect + OAuth 2.0 Authorization Code (PKCE `S256`) public client with loopback `HttpListener`, DPAPI session cache (`oidc-session.dpapi`), expiry enforcement, and secret redaction.
+- Add optional local operator profile in **Security & Profile** using Windows DPAPI (`DataProtectionScope.CurrentUser`) and PBKDF2 (100,000 iterations, random salt, constant-time verification).
+- Add a 15-second duplicate Quick Assist launch guard and clearer screen-sharing, keyboard/mouse control, and disconnect guidance.
+- Fix GDI+ `Font` disposal in `Support` and `LocalHelp`, `CancellationTokenSource` disposal race in `CancelRequest`, and COM `SAPI.SpVoice` release on exit.
+- Expand `--self-test` coverage to 16 checks (including DPAPI/PBKDF2 profile store, duplicate launch guard, OIDC PKCE/redaction, and permission review dialog).
+
 ## v0.6.0-preview.1
 
 - Expand local reminder durations to 10m, 15m, 30m, 1h, 2h, 6h, 12h, 24h, 25h, 48h, and custom minutes (1–10080).

@@ -1,6 +1,8 @@
-# Windows attended support · Preview 6
+# Windows attended support · Preview 8
 
 Knock Knock opens Microsoft Quick Assist and runs a separate local reminder. **A person at the receiving laptop must approve sharing.** No unattended access, enforced time limit, automatic reconnection or microphone is included.
+
+Documentation: [OIDC provider setup](../docs/oidc-providers.md) · [Security & auth architecture](../docs/security-auth.md) · [Two-device test guide](../docs/two-device-test-guide.md) · [Test results template](../docs/test-results-template.md) · [Troubleshooting](../docs/troubleshooting.md)
 
 ## First launch
 
@@ -42,8 +44,9 @@ Open local AI with a fictional draft. Cancel the launch confirmation and check t
 | 4 | Helper requests control. Owner declines first. | Helper cannot type. |
 | 5 | Request again. Owner accepts. Type a short test phrase in the blank document. | Input appears on the intended laptop only. |
 | 6 | Set a 10-minute reminder. When prompted select Leave in Quick Assist. | The reminder itself does not stop access. Verify the helper can no longer see or type. |
-| 7 | Start again, interrupt the test network and reconnect. | No automatic approval by Knock Knock. Record the actual Quick Assist behavior. |
-| 8 | Close Knock Knock during a reminder. | A warning offers cancellation. Check Quick Assist separately and leave the session. |
+| 7 | Start again, interrupt the test network (or switch to mobile hotspot) and reconnect. | No automatic approval by Knock Knock. Record the actual Quick Assist behavior. |
+| 8 | Close Knock Knock during a reminder, or restart Knock Knock mid-session. | A warning offers cancellation. Restarting does not restore old reminders or permissions. |
+| 9 | Test across different screen resolutions / DPI scaling (e.g. 100% and 150%) and repeated launch attempts within 15s. | UI remains readable and duplicate launch guard warns before reopening Quick Assist. |
 
 Report OS versions, whether networks differed, steps and outcomes only. Never post codes, email addresses, IPs or captured screens. A 48-hour reminder does not mean Quick Assist supports a 48-hour session. Reminders use the Windows clock, do not survive exit or reboot and can be delayed during sleep.
 
@@ -52,7 +55,7 @@ Report OS versions, whether networks differed, steps and outcomes only. Never po
 From the repository root in Windows PowerShell with .NET Framework 4.8 installed, run the following.
 
 ```powershell
-& "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /codepage:65001 /target:winexe /platform:anycpu /optimize+ /out:KnockKnock.exe /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Net.Http.dll /reference:System.Web.Extensions.dll /reference:Microsoft.CSharp.dll windows\KnockKnock.cs windows\LocalHelp.cs windows\ModelChecks.cs windows\Answers.cs /resource:assets\knock-knock.png,brand.png
+& "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /codepage:65001 /target:winexe /platform:anycpu /optimize+ /out:KnockKnock.exe /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Net.Http.dll /reference:System.Web.Extensions.dll /reference:System.Security.dll /reference:Microsoft.CSharp.dll windows\KnockKnock.cs windows\LocalHelp.cs windows\ModelChecks.cs windows\Answers.cs windows\ProfileStore.cs windows\OidcClient.cs windows\SupportReview.cs windows\AuthTests.cs /resource:assets\knock-knock.png,brand.png
 if ($LASTEXITCODE -ne 0) { throw "Compilation failed" }
 $test = Start-Process .\KnockKnock.exe -ArgumentList '--self-test' -PassThru -Wait
 if ($test.ExitCode -ne 0) { throw "Self-test failed" }

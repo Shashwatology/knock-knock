@@ -1,6 +1,7 @@
 using System;
 using System.Drawing;
 using System.Net.Http;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -86,6 +87,7 @@ internal sealed class LocalHelp : Form
         copy = Command("Cop&y answer"), checkModel = Command("Check &model");
     CancellationTokenSource pending;
     dynamic voice;
+    readonly Font baseFont = new Font("Segoe UI", 10);
 
     static Button Command(string title)
     {
@@ -95,7 +97,7 @@ internal sealed class LocalHelp : Form
     internal LocalHelp()
     {
         Text = "Knock Knock | Local questions";
-        Font = new Font("Segoe UI", 10);
+        Font = baseFont;
         BackColor = Color.FromArgb(250,249,246);
         MinimumSize = new Size(480, 510);
         ClientSize = new Size(640, 590);
@@ -152,8 +154,10 @@ internal sealed class LocalHelp : Form
 
     void CancelRequest()
     {
-        if (pending == null) return;
-        pending.Cancel();
+        var cts = pending;
+        if (cts == null) return;
+        try { cts.Cancel(); }
+        catch (ObjectDisposedException) {}
         status.Text = "Request cancelled in Knock Knock.";
     }
 
@@ -212,7 +216,15 @@ internal sealed class LocalHelp : Form
     protected override void Dispose(bool disposing)
     {
         if (disposing && !IsDisposed) {
-            CancelRequest(); StopVoice(); client.Dispose();
+            CancelRequest();
+            StopVoice();
+            if (voice != null && Marshal.IsComObject(voice)) {
+                try { Marshal.FinalReleaseComObject(voice); }
+                catch (Exception) {}
+            }
+            voice = null;
+            client.Dispose();
+            baseFont.Dispose();
         }
         base.Dispose(disposing);
     }
