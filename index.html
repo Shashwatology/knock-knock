@@ -5,7 +5,13 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
 <title>Knock Knock · Guest Pass playground</title>
 <style>
-*{box-sizing:border-box}body{margin:0;background:#faf9f6;color:#161616;font:16px/1.45 system-ui,sans-serif}main{width:min(950px,92%);margin:auto}header,footer,.row{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}header{border-bottom:1px solid #ddd9ce}img{width:min(270px,55%)}small,.label{font-size:12px;font-weight:750;letter-spacing:1.3px;text-transform:uppercase}h1{font-size:clamp(34px,5vw,56px);line-height:1.06;letter-spacing:-.055em;margin:36px 0 12px}p{margin:0 0 24px;color:#55534b}section{display:grid;grid-template-columns:1fr 1fr;gap:20px}article{padding:28px;border-radius:26px;background:#ffcf00;display:flex;flex-direction:column}article+article{background:#20211f;color:white}h2{font-size:30px;letter-spacing:-1px;margin:24px 0 0}strong{font-size:21px}article p{color:inherit;margin:6px 0 26px}button,select{font:inherit;font-weight:650;border:0;border-radius:12px;padding:12px 16px;background:white;color:#161616;cursor:pointer}select{padding:6px}button:disabled{opacity:.52;cursor:default}button:focus-visible,select:focus-visible{outline:3px solid #407bff;outline-offset:3px}button:hover:enabled{box-shadow:0 0 0 2px currentColor}article:first-child button{background:#161616;color:white}article .row:last-child{margin-top:auto}#connect{background:#ffcf00}footer{margin:20px 0}footer button{border:1px solid #dedbd3;padding:10px 14px}ol{padding:0;list-style:none}li{padding:12px 0;border-top:1px solid #ddd9ce}time{display:inline-block;min-width:120px;font-weight:650}#result{min-height:48px} @media(max-width:700px){section{grid-template-columns:1fr}article{padding:20px}header small{font-size:10px}}
+*{box-sizing:border-box}body{margin:0;background:#faf9f6;color:#161616;font:16px/1.45 system-ui,sans-serif}main{width:min(950px,92%);margin:auto}header,footer,.row{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}header{border-bottom:1px solid #ddd9ce}img{width:min(270px,55%)}small,.label{font-size:12px;font-weight:750;letter-spacing:1.3px;text-transform:uppercase}h1{font-size:clamp(34px,5vw,56px);line-height:1.06;letter-spacing:-.055em;margin:36px 0 12px}p{margin:0 0 24px;color:#55534b}section{display:grid;grid-template-columns:1fr 1fr;gap:20px}article{padding:28px;border-radius:26px;background:#ffcf00;display:flex;flex-direction:column}article+article{background:#20211f;color:white}h2{font-size:30px;letter-spacing:-1px;margin:24px 0 0}strong{font-size:21px}article p{color:inherit;margin:6px 0 26px}button,select{font:inherit;font-weight:650;border:0;border-radius:12px;padding:12px 16px;background:white;color:#161616;cursor:pointer}select{padding:6px}button:disabled{opacity:.52;cursor:default}button:focus-visible,select:focus-visible{outline:3px solid #407bff;outline-offset:3px}button:hover:enabled{box-shadow:0 0 0 2px currentColor}article:first-child button{background:#161616;color:white}article .row:last-child{margin-top:auto}#connect{background:#ffcf00}footer{margin:20px 0}footer button{border:1px solid #dedbd3;padding:10px 14px}ol{padding:0;list-style:none}li{padding:12px 0;border-top:1px solid #ddd9ce}time{display:inline-block;min-width:120px;font-weight:650}#result{min-height:48px} @media(max-width:700px){section{grid-template-columns:1fr}article{padding:20px;min-width:0}header small{font-size:10px}}
+@media(max-width:400px){
+  header{gap:6px}header img{width:48%}
+  article .row:last-child button{flex:1 1 100%}
+  footer .row{display:grid;width:100%;grid-template-columns:1fr}
+  button,select{min-height:44px}li{overflow-wrap:anywhere}
+}
 </style>
 <main>
 <header><img src="assets/knock-knock.png" alt="Knock Knock"><small>Offline demo</small></header>
@@ -28,6 +34,7 @@ const el=id=>document.getElementById(id);
 let hour,deadline,online,live,revoked;
 function stamp(h){return ['Mon','Tue','Wed'][Math.floor((h+10)/24)]+' '+String((h+10)%24).padStart(2,'0')+':00'}
 function render(message){
+ const previous=document.activeElement;
  const valid=!revoked&&hour<deadline;
  if(!valid||!online)live=false;
  el('host').textContent=online?'Online':'Offline';
@@ -40,6 +47,12 @@ function render(message){
  el('connect').disabled=live;
  el('disconnect').disabled=!live;
  el('advance').disabled=el('end').disabled=hour>=deadline;
+ // A disabled button can drop keyboard focus to the document body.
+ if(previous && previous.disabled){
+   const target = previous===el('connect') ? 'disconnect' :
+                  previous===el('disconnect') ? 'connect' : 'reset';
+   el(target).focus();
+ }
  const item=document.createElement('li'), t=document.createElement('time');
  t.textContent=stamp(hour);item.append(t,message);el('events').prepend(item);
  if(el('events').children.length>5)el('events').lastChild.remove()
