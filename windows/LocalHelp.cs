@@ -47,7 +47,7 @@ internal static class LocalModel
             if (parsed != null && parsed.models != null) {
                 foreach (var item in parsed.models) {
                     if (item != null && !String.IsNullOrEmpty(item.name) &&
-                        item.name.StartsWith(Model, StringComparison.OrdinalIgnoreCase))
+                        item.name.Equals(Model, StringComparison.OrdinalIgnoreCase))
                         return "Model ready: " + item.name + " is available locally.";
                 }
             }
@@ -160,16 +160,21 @@ internal sealed class LocalHelp : Form
     async void CheckModel(object sender, EventArgs e)
     {
         if (pending != null) return;
-        checkModel.Enabled = false;
+        ask.Enabled = checkModel.Enabled = false;
         status.Text = "Checking local Ollama on 127.0.0.1:11434…";
         using (var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5))) {
             try {
+                pending = cts;
                 string msg = await LocalModel.CheckAvailability(client, cts.Token);
-                if (!IsDisposed) status.Text = msg;
+                if (!IsDisposed && !cts.IsCancellationRequested) status.Text = msg;
             } catch (Exception) {
-                if (!IsDisposed) status.Text = "Local Ollama not reachable on 127.0.0.1:11434. Use Quick Answers offline or start Ollama.";
+                if (!IsDisposed && !cts.IsCancellationRequested) status.Text = "Local Ollama not reachable on 127.0.0.1:11434. Use Quick Answers offline or start Ollama.";
             } finally {
-                if (!IsDisposed) checkModel.Enabled = true;
+                pending = null;
+                if (!IsDisposed) {
+                    if (cts.IsCancellationRequested && status.Text.StartsWith("Checking")) status.Text = "Model check timed out.";
+                    ask.Enabled = checkModel.Enabled = true;
+                }
             }
         }
     }
@@ -179,7 +184,7 @@ internal sealed class LocalHelp : Form
         if (pending != null || String.IsNullOrWhiteSpace(input.Text)) return;
         StopVoice();
         output.Clear();
-        ask.Enabled = read.Enabled = copy.Enabled = false;
+        checkModel.Enabled = ask.Enabled = read.Enabled = copy.Enabled = false;
         input.ReadOnly = cancel.Enabled = true;
         status.Text = "Waiting for the local model…";
         var clock = System.Diagnostics.Stopwatch.StartNew();
@@ -198,7 +203,7 @@ internal sealed class LocalHelp : Form
             } finally {
                 pending = null;
                 if (!IsDisposed) {
-                    cancel.Enabled = input.ReadOnly = false; ask.Enabled = true;
+                    cancel.Enabled = input.ReadOnly = false; checkModel.Enabled = ask.Enabled = true;
                 }
             }
         }
