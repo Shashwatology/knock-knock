@@ -436,6 +436,7 @@ internal sealed class Support : Form
         using (var bitmap = Image.FromStream(stream)) {
             logo.Image = new Bitmap(bitmap);
             InitTray((Bitmap)logo.Image);
+            if (trayIcon != null) Icon = trayIcon;
         }
         logo.Disposed += delegate { logo.Image.Dispose(); };
         header.Controls.Add(logo,0,0);
@@ -895,6 +896,7 @@ internal sealed class Support : Form
             tray.Visible = false;
             if (tray.ContextMenuStrip != null) tray.ContextMenuStrip.Dispose();
             tray.Dispose();
+            Icon = null;
             if (trayIcon != null) trayIcon.Dispose();
             headingFont.Dispose();
             baseFont.Dispose();
@@ -908,7 +910,12 @@ internal sealed class Support : Form
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
         bool selfTest = args.Length >= 1 && args[0] == "--self-test";
-        string reportPath = (args.Length == 3 && args[1] == "--test-report") ? args[2] : null;
+        string reportPath = null;
+        if (selfTest && args.Length > 1) {
+            if (args.Length != 3 || args[1] != "--test-report" || String.IsNullOrWhiteSpace(args[2]))
+                return 18;
+            reportPath = args[2];
+        }
         string isolatedCache = selfTest
             ? System.IO.Path.Combine(System.IO.Path.GetTempPath(), "kk-ui-oidc-" + Guid.NewGuid().ToString("N") + ".dpapi")
             : null;

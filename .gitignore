@@ -3,3 +3,11 @@ __pycache__/
 .env*
 *.key
 *.pem
+dist/
+*.exe
+auth-report*.json
+SHA256SUMS.txt
+*.dpapi
+oidc-provider.json
+*.tmp.*
+*.bak.*
