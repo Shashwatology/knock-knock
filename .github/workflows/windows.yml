@@ -28,7 +28,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Compilation failed' }
           $test = Start-Process -FilePath .\KnockKnock.exe -ArgumentList '--self-test' -PassThru
           if (!$test.WaitForExit(30000)) { throw 'Windows self-test timed out' }
-          $checks = @{ 1='durations'; 2='timer'; 3='support roles'; 4='local model'; 5='library'; 6='search shortcut'; 7='initial tab'; 8='support confirmation and privacy' }
+          $checks = @{ 1='durations'; 2='timer'; 3='support roles'; 4='local model'; 5='library'; 6='search shortcut'; 7='initial tab'; 8='support confirmation and privacy'; 9='custom duration'; 10='reminder summary and timezone'; 11='pause and resume reminder' }
           if ($test.ExitCode -ne 0) {
             throw "Windows self-test failed: $($test.ExitCode) $($checks[$test.ExitCode])"
           }
