@@ -6,7 +6,7 @@ using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
-[assembly: AssemblyVersion("0.7.0.0")]
+[assembly: AssemblyVersion("0.8.0.0")]
 [assembly: AssemblyProduct("Knock Knock")]
 [assembly: AssemblyDescription("Attended support companion for Microsoft Quick Assist")]
 
@@ -17,8 +17,9 @@ internal sealed class Support : Form
     readonly ProfileStore profiles = new ProfileStore(ProfileStore.DefaultPath());
     string signedInUser;
     DateTime? lastLaunchUtc;
+    bool signingInOidc;
     internal static readonly int[] Minutes = { 10, 15, 30, 60, 120, 360, 720, 1440, 1500, 2880, 0 };
-    readonly ComboBox role = Choices("Your role", "Get help", "Give help");
+    readonly ComboBox role = Choices("Assistance role", "Receive Assistance (Get help)", "Provide Assistance (Give help)");
     readonly ComboBox duration = Choices("Reminder duration",
         "10 min", "15 min", "30 min", "1 hour", "2 hours", "6 hours",
         "12 hours", "24 hours", "25 hours", "48 hours", "Custom (minutes)");
@@ -166,15 +167,19 @@ internal sealed class Support : Form
         if (reviewing) return;
         reviewing = true;
         launch.Enabled = false;
+        notice.Text = "Awaiting local confirmation…";
         try {
-            if (!confirm()) return;
+            if (!confirm()) {
+                notice.Text = "Cancelled. No external application was launched.";
+                return;
+            }
             help.Enabled = false;
             finish.Visible = true;
             footer.Text = "Local AI paused in this window. To end sharing, choose Leave in Quick Assist.";
             if (questions != null && !questions.IsDisposed) {
                 questions.Close();
                 if (!questions.IsDisposed) {
-                    notice.Text = "Could not close local questions. Quick Assist was not opened.";
+                    notice.Text = "Cancelled: could not close local questions. Quick Assist was not opened.";
                     return;
                 }
             }
@@ -182,7 +187,7 @@ internal sealed class Support : Form
             bool launched = open();
             if (launched) lastLaunchUtc = DateTime.UtcNow;
             notice.Text = launched
-                ? "Launch requested. Check Quick Assist for actual approval and connection status. Click Leave in Quick Assist to disconnect (closing Knock Knock does not end it)."
+                ? "External assistance application launched (session status unavailable). Check Quick Assist for approval and click Leave there to disconnect."
                 : "Launch failed. Press Ctrl + Windows + Q to open Quick Assist directly, or install it from Microsoft Store. Local AI remains paused until you resume it.";
         } finally {
             reviewing = false;
@@ -513,18 +518,20 @@ internal sealed class Support : Form
             }
         };
         oidcSignInBtn.Click += async delegate {
+            if (signingInOidc) return;
             string issuer = issuerBox.Text.Trim();
             string cid = clientIdBox.Text.Trim();
             if (!OidcClient.IsValidHttpsUrl(issuer) || String.IsNullOrWhiteSpace(cid)) {
                 oidcStatus.Text = "OIDC not configured: enter a valid HTTPS Issuer URL and public Client ID.";
                 return;
             }
+            signingInOidc = true;
             oidcSignInBtn.Enabled = false;
-            oidcStatus.Text = "Discovering OIDC endpoints and waiting for browser sign-in…";
+            oidcStatus.Text = "Discovering OIDC metadata and waiting for browser sign-in…";
             try {
                 using (var http = OidcClient.CreateHttpClient())
                 using (var cts = new System.Threading.CancellationTokenSource(TimeSpan.FromSeconds(120))) {
-                    string[] endpoints = await OidcClient.DiscoverEndpointsAsync(http, issuer, cts.Token);
+                    var meta = await OidcClient.DiscoverAsync(http, issuer, cts.Token);
                     using (var listener = new System.Net.HttpListener()) {
                         int port;
                         var sock = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
@@ -539,21 +546,19 @@ internal sealed class Support : Form
                         string nonce = OidcClient.RandomToken(24);
                         string verifier = OidcClient.RandomToken(32);
                         string challenge = OidcClient.ComputeCodeChallenge(verifier);
-                        string authUrl = OidcClient.BuildAuthorizationUrl(endpoints[0], cid, redirectUri, state, nonce, challenge);
+                        string authUrl = OidcClient.BuildAuthorizationUrl(meta.AuthorizationEndpoint, cid, redirectUri, state, nonce, challenge);
                         Process.Start(new ProcessStartInfo(authUrl) { UseShellExecute = true });
                         var ctx = await listener.GetContextAsync();
-                        string code = ctx.Request.QueryString["code"];
+                        string rawCode = ctx.Request.QueryString["code"];
                         string retState = ctx.Request.QueryString["state"];
                         string err = ctx.Request.QueryString["error"];
                         byte[] html = System.Text.Encoding.UTF8.GetBytes("<html><body><h3>Knock Knock</h3><p>Sign-in response received. You may close this tab.</p></body></html>");
                         ctx.Response.ContentLength64 = html.Length;
                         await ctx.Response.OutputStream.WriteAsync(html, 0, html.Length);
                         ctx.Response.Close();
-                        if (!String.IsNullOrEmpty(err) || retState != state || String.IsNullOrWhiteSpace(code)) {
-                            oidcStatus.Text = "OIDC sign-in cancelled or state mismatch.";
-                            return;
-                        }
-                        var sess = await OidcClient.ExchangeCodeAsync(http, issuer, endpoints[1], cid, code, redirectUri, verifier, nonce, cts.Token);
+                        bool consumed = false;
+                        string code = OidcClient.ValidateCallback(rawCode, retState, err, state, ref consumed);
+                        var sess = await OidcClient.ExchangeCodeAsync(http, meta, cid, code, redirectUri, verifier, nonce, DateTime.UtcNow, cts.Token);
                         OidcClient.SaveSession(oidcPath, sess);
                         refreshOidc();
                     }
@@ -561,6 +566,7 @@ internal sealed class Support : Form
             } catch (Exception ex) {
                 oidcStatus.Text = "OIDC error: " + OidcClient.RedactSecrets(ex.Message);
             } finally {
+                signingInOidc = false;
                 if (!IsDisposed) oidcSignInBtn.Enabled = true;
             }
         };
@@ -717,8 +723,8 @@ internal sealed class Support : Form
                 var launchTime = DateTime.UtcNow;
                 if (!IsDuplicateLaunchWindow(launchTime, launchTime.AddSeconds(5)) ||
                     IsDuplicateLaunchWindow(launchTime, launchTime.AddSeconds(20))) return 14;
-                if (!OidcClient.Check()) return 15;
-                using (var review = new SupportReview("Get help", false, true)) {
+                if (!AuthTests.RunAll()) return 15;
+                using (var review = new SupportReview("Receive Assistance", false, true)) {
                     if (review.CancelButton == null || !review.Controls[0].Controls[1].Text.Contains("WARNING")) return 16;
                 }
                 return 0;
