@@ -3,8 +3,8 @@
 ## v0.8.0-preview.1
 
 - Enforce full OIDC ID token validation in `OidcClient`: HTTPS `jwks_uri` discovery, strict `RS256` algorithm restriction, `RSACryptoServiceProvider` signature verification, JWKS key rotation refresh, `iss`, `aud`/`azp`, mandatory `sub` (removed `authenticated-user` fallback), mandatory `nonce`, mandatory numeric `iat`, `exp`/`nbf` clock-skew bounds, and single-use callback state validation.
-- Implement explicit `AuthState` lifecycle (`SignedOut` through `SigningOut`), linked `HttpListener` browser callback timeout/cancellation (`WaitForCallbackAsync`), account switching, provider-mismatch invalidation, and UI state recovery.
-- Add 34-case `AuthTests` suite with typed `OidcValidationException` assertions, machine-readable JSON reporting (`--test-report`), and a real loopback `HttpListener` OIDC IdP integration test (`AUTH-30`).
+- Implement explicit `AuthState` lifecycle (`SignedOut` through `SigningOut`), active background expiration timer (`authTimer`) + Windows sleep/resume check (`SystemEvents.PowerModeChanged`), non-destructive provider editing (`Apply provider`), safe account switching (preserving valid sessions on switch cancel/failure), atomic DPAPI cache writes (stripping raw tokens from disk), linked `HttpListener` browser callback timeout/cancellation (`WaitForCallbackAsync`), and UI state recovery.
+- Add 36-case `AuthTests` suite with typed `OidcValidationException` assertions, machine-readable JSON reporting (`--test-report`) validated in CI across 5 consecutive runs, and a real loopback `HttpListener` OIDC IdP integration test (`AUTH-30`).
 - Rename attended support roles to **Receive Assistance** and **Provide Assistance** with explicit honest session state labels.
 - Add [OIDC providers guide](docs/oidc-providers.md), [two-device test guide](docs/two-device-test-guide.md), [test results template](docs/test-results-template.md), [troubleshooting guide](docs/troubleshooting.md), [remote SDK comparison](docs/remote-sdk-comparison.md), and [physical two-laptop acceptance matrix](docs/physical-acceptance-matrix.md).
 
