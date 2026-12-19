@@ -89,6 +89,12 @@ internal sealed class OidcSession
     }
 }
 
+internal sealed class OidcProviderConfig
+{
+    public string Issuer { get; set; }
+    public string ClientId { get; set; }
+}
+
 internal static class OidcClient
 {
     const int ClockSkewSeconds = 300;
@@ -98,6 +104,12 @@ internal static class OidcClient
     {
         string root = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
         return Path.Combine(Path.Combine(root, "KnockKnock"), "oidc-session.dpapi");
+    }
+
+    internal static string DefaultProviderPath()
+    {
+        string root = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        return Path.Combine(Path.Combine(root, "KnockKnock"), "oidc-provider.json");
     }
 
     internal static HttpClient CreateHttpClient()
@@ -529,15 +541,63 @@ internal static class OidcClient
         return redacted;
     }
 
-    internal static void SaveSession(string path, OidcSession session)
+    internal static void SaveProviderConfig(string path, string issuer, string clientId)
     {
         string dir = Path.GetDirectoryName(path);
         if (!String.IsNullOrEmpty(dir) && !Directory.Exists(dir)) Directory.CreateDirectory(dir);
+        var json = new JavaScriptSerializer { MaxJsonLength = 8192, RecursionLimit = 4 };
+        string text = json.Serialize(new OidcProviderConfig { Issuer = NormalizeIssuer(issuer), ClientId = clientId == null ? "" : clientId.Trim() });
+        WriteAtomicBytes(path, Encoding.UTF8.GetBytes(text));
+    }
+
+    internal static OidcProviderConfig LoadProviderConfig(string path)
+    {
+        if (!File.Exists(path)) return null;
+        try {
+            var json = new JavaScriptSerializer { MaxJsonLength = 8192, RecursionLimit = 4 };
+            return json.Deserialize<OidcProviderConfig>(File.ReadAllText(path, Encoding.UTF8));
+        } catch (Exception) { return null; }
+    }
+
+    static void WriteAtomicBytes(string path, byte[] data)
+    {
+        string dir = Path.GetDirectoryName(path);
+        if (!String.IsNullOrEmpty(dir) && !Directory.Exists(dir)) Directory.CreateDirectory(dir);
+        string tmp = path + ".tmp." + Guid.NewGuid().ToString("N");
+        try {
+            using (var fs = new FileStream(tmp, FileMode.CreateNew, FileAccess.Write, FileShare.None)) {
+                fs.Write(data, 0, data.Length);
+                fs.Flush(true);
+            }
+            if (File.Exists(path)) {
+                string backup = path + ".bak." + Guid.NewGuid().ToString("N");
+                File.Replace(tmp, path, backup, true);
+                if (File.Exists(backup)) File.Delete(backup);
+            } else {
+                File.Move(tmp, path);
+            }
+        } finally {
+            if (File.Exists(tmp)) File.Delete(tmp);
+        }
+    }
+
+    internal static void SaveSession(string path, OidcSession session)
+    {
+        var persisted = new OidcSession {
+            Issuer = session.Issuer,
+            ClientId = session.ClientId,
+            Subject = session.Subject,
+            DisplayName = session.DisplayName,
+            Email = session.Email,
+            AccessToken = null,
+            IdToken = null,
+            ExpiresAtUtc = session.ExpiresAtUtc
+        };
         var json = new JavaScriptSerializer { MaxJsonLength = 65536, RecursionLimit = 6 };
-        byte[] plain = Encoding.UTF8.GetBytes(json.Serialize(session));
+        byte[] plain = Encoding.UTF8.GetBytes(json.Serialize(persisted));
         byte[] cipher = ProtectedData.Protect(plain, null, DataProtectionScope.CurrentUser);
         Array.Clear(plain, 0, plain.Length);
-        File.WriteAllBytes(path, cipher);
+        WriteAtomicBytes(path, cipher);
     }
 
     internal static OidcSession LoadSession(string path)
