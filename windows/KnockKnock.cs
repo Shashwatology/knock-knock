@@ -27,6 +27,7 @@ internal sealed class Support : Form
         Width = 110, Visible = false
     };
     readonly Label steps = TextLine("", 78);
+    readonly Label qaStatus = TextLine("", 32);
     readonly Label clock = TextLine("Reminder status: Inactive", 72);
     readonly Label network = TextLine("", 32);
     readonly Button start = ActionButton("Start reminder");
@@ -127,22 +128,28 @@ internal sealed class Support : Form
     readonly Label footer = TextLine("No microphone or camera capture in Knock Knock.", 46);
     bool reviewing;
 
+    internal static bool IsQuickAssistAvailable()
+    {
+        try {
+            using (var key = Microsoft.Win32.Registry.ClassesRoot.OpenSubKey("ms-quick-assist")) {
+                return key != null;
+            }
+        } catch (Exception) { return false; }
+    }
+
+    void UpdateQuickAssistStatus()
+    {
+        qaStatus.Text = IsQuickAssistAvailable()
+            ? "Quick Assist: Registered on this Windows PC (ms-quick-assist://)."
+            : "Quick Assist: Not detected in registry. Install from Microsoft Store or press Ctrl + Windows + Q.";
+    }
+
     bool ConfirmLaunch()
     {
-        if (IsDuplicateLaunchWindow(lastLaunchUtc, DateTime.UtcNow)) {
-            if (MessageBox.Show(this,
-                "A Quick Assist launch was already requested within the last 15 seconds. Check your taskbar before opening another.\n\nRequest another launch anyway?",
-                "Duplicate launch check", MessageBoxButtons.YesNo, MessageBoxIcon.Warning,
-                MessageBoxDefaultButton.Button2) != DialogResult.Yes) return false;
+        bool dup = IsDuplicateLaunchWindow(lastLaunchUtc, DateTime.UtcNow);
+        using (var review = new SupportReview(role.Text, IsQuickAssistAvailable(), dup)) {
+            return review.ShowDialog(this) == DialogResult.OK;
         }
-        string action = role.SelectedIndex == 0
-            ? "Get help only from someone you trust. Check the helper in Quick Assist. Screen sharing and keyboard/mouse control are separate approvals—you can decline control or click Leave anytime."
-            : "Give help only when invited. The other person decides whether to share their screen and whether to grant keyboard/mouse control.";
-        return MessageBox.Show(this, action +
-            "\n\nKnock Knock will close your local AI window and discard its text. Close other sensitive windows yourself." +
-            "\n\nOpen Quick Assist once? This does not approve screen sharing.",
-            "Review support request", MessageBoxButtons.YesNo, MessageBoxIcon.Question,
-            MessageBoxDefaultButton.Button2) == DialogResult.Yes;
     }
 
     static bool RequestLaunch()
@@ -480,16 +487,103 @@ internal sealed class Support : Form
             profileStatus,
             new Label { Text = "Username", AutoSize = true }, userBox,
             new Label { Text = "Passphrase (8+ characters)", AutoSize = true }, passBox,
-            signInBtn, signOutBtn, deleteProfileBtn
+            signInBtn, signOutBtn, deleteProfileBtn,
+            Heading("OIDC / PKCE sign-in (optional)")
+        });
+        var oidcStatus = TextLine("", 48);
+        var issuerBox = new TextBox { Width = 340, MaxLength = 256, AccessibleName = "OIDC Issuer HTTPS URL" };
+        var clientIdBox = new TextBox { Width = 280, MaxLength = 128, AccessibleName = "OIDC public Client ID" };
+        var oidcSignInBtn = ActionButton("Sign in with browser (PKCE)");
+        var oidcSignOutBtn = ActionButton("Sign out OIDC");
+        oidcSignOutBtn.BackColor = Color.White;
+        string oidcPath = OidcClient.DefaultSessionPath();
+        Action refreshOidc = delegate {
+            var sess = OidcClient.LoadSession(oidcPath);
+            if (sess == null) {
+                oidcStatus.Text = "OIDC status: Not signed in. Configure an HTTPS OIDC Issuer and public Client ID (PKCE, no client secret).";
+                oidcSignOutBtn.Enabled = false;
+            } else if (sess.IsExpired(DateTime.UtcNow)) {
+                OidcClient.ClearSession(oidcPath);
+                oidcStatus.Text = "OIDC status: Previous session expired and was cleared. Sign in again.";
+                oidcSignOutBtn.Enabled = false;
+            } else {
+                string who = !String.IsNullOrEmpty(sess.Email) ? sess.Email : sess.Subject;
+                oidcStatus.Text = "OIDC signed in: " + who + " (expires " + sess.ExpiresAtUtc + "). Does not grant remote access.";
+                oidcSignOutBtn.Enabled = true;
+            }
+        };
+        oidcSignInBtn.Click += async delegate {
+            string issuer = issuerBox.Text.Trim();
+            string cid = clientIdBox.Text.Trim();
+            if (!OidcClient.IsValidHttpsUrl(issuer) || String.IsNullOrWhiteSpace(cid)) {
+                oidcStatus.Text = "OIDC not configured: enter a valid HTTPS Issuer URL and public Client ID.";
+                return;
+            }
+            oidcSignInBtn.Enabled = false;
+            oidcStatus.Text = "Discovering OIDC endpoints and waiting for browser sign-in…";
+            try {
+                using (var http = OidcClient.CreateHttpClient())
+                using (var cts = new System.Threading.CancellationTokenSource(TimeSpan.FromSeconds(120))) {
+                    string[] endpoints = await OidcClient.DiscoverEndpointsAsync(http, issuer, cts.Token);
+                    using (var listener = new System.Net.HttpListener()) {
+                        int port;
+                        var sock = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+                        try {
+                            sock.Start();
+                            port = ((System.Net.IPEndPoint)sock.LocalEndpoint).Port;
+                        } finally { sock.Stop(); }
+                        string redirectUri = "http://127.0.0.1:" + port + "/callback/";
+                        listener.Prefixes.Add(redirectUri);
+                        listener.Start();
+                        string state = OidcClient.RandomToken(24);
+                        string nonce = OidcClient.RandomToken(24);
+                        string verifier = OidcClient.RandomToken(32);
+                        string challenge = OidcClient.ComputeCodeChallenge(verifier);
+                        string authUrl = OidcClient.BuildAuthorizationUrl(endpoints[0], cid, redirectUri, state, nonce, challenge);
+                        Process.Start(new ProcessStartInfo(authUrl) { UseShellExecute = true });
+                        var ctx = await listener.GetContextAsync();
+                        string code = ctx.Request.QueryString["code"];
+                        string retState = ctx.Request.QueryString["state"];
+                        string err = ctx.Request.QueryString["error"];
+                        byte[] html = System.Text.Encoding.UTF8.GetBytes("<html><body><h3>Knock Knock</h3><p>Sign-in response received. You may close this tab.</p></body></html>");
+                        ctx.Response.ContentLength64 = html.Length;
+                        await ctx.Response.OutputStream.WriteAsync(html, 0, html.Length);
+                        ctx.Response.Close();
+                        if (!String.IsNullOrEmpty(err) || retState != state || String.IsNullOrWhiteSpace(code)) {
+                            oidcStatus.Text = "OIDC sign-in cancelled or state mismatch.";
+                            return;
+                        }
+                        var sess = await OidcClient.ExchangeCodeAsync(http, issuer, endpoints[1], cid, code, redirectUri, verifier, nonce, cts.Token);
+                        OidcClient.SaveSession(oidcPath, sess);
+                        refreshOidc();
+                    }
+                }
+            } catch (Exception ex) {
+                oidcStatus.Text = "OIDC error: " + OidcClient.RedactSecrets(ex.Message);
+            } finally {
+                if (!IsDisposed) oidcSignInBtn.Enabled = true;
+            }
+        };
+        oidcSignOutBtn.Click += delegate {
+            OidcClient.ClearSession(oidcPath);
+            refreshOidc();
+        };
+        refreshOidc();
+        secPage.Controls.AddRange(new Control[] {
+            TextLine("Connect an external OpenID Connect provider (e.g. Microsoft Entra ID) using OAuth 2.0 Authorization Code + PKCE. No client secret is embedded.", 64),
+            oidcStatus,
+            new Label { Text = "OIDC Issuer (HTTPS)", AutoSize = true }, issuerBox,
+            new Label { Text = "Public Client ID", AutoSize = true }, clientIdBox,
+            oidcSignInBtn, oidcSignOutBtn
         });
         panel.Controls.AddRange(new Control[] {
-            Heading("Attended support"), network, role, steps, launch,
+            Heading("Attended support"), network, qaStatus, role, steps, launch,
             notice, finish,
             Heading("Reminder only"), duration, customMinutes, start, pauseReminder, clock,
             TextLine("A reminder cannot grant or end access. Closing Knock Knock cancels the reminder.", 60),
             minimizeToTray
         });
-        Activated += delegate { UpdateNetwork(); };
+        Activated += delegate { UpdateNetwork(); UpdateQuickAssistStatus(); };
         Resize += delegate {
             if (minimizeToTray.Checked && WindowState == FormWindowState.Minimized) {
                 Hide();
@@ -506,6 +600,7 @@ internal sealed class Support : Form
                     MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes;
         };
         clock.Text = FormatReminderSummary(null, null, DateTime.UtcNow, false, TimeZoneInfo.Local);
+        UpdateQuickAssistStatus();
         Instructions();
     }
 
@@ -622,6 +717,10 @@ internal sealed class Support : Form
                 var launchTime = DateTime.UtcNow;
                 if (!IsDuplicateLaunchWindow(launchTime, launchTime.AddSeconds(5)) ||
                     IsDuplicateLaunchWindow(launchTime, launchTime.AddSeconds(20))) return 14;
+                if (!OidcClient.Check()) return 15;
+                using (var review = new SupportReview("Get help", false, true)) {
+                    if (review.CancelButton == null || !review.Controls[0].Controls[1].Text.Contains("WARNING")) return 16;
+                }
                 return 0;
             }
             Application.Run(window);
